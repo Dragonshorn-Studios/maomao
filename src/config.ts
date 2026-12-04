@@ -129,6 +129,11 @@ export interface Config {
   reviewRequestChangesMinSeverity: Severity;
   /** Highest finding severity that still permits APPROVE. Null = only fully clean reviews approve. */
   reviewApproveMaxSeverity: Severity | null;
+  /**
+   * Max completed review rounds (distinct published head SHAs) per pull request
+   * before the cap path. Default 3. `0` disables the cap (unbounded, pre-#261).
+   */
+  reviewRoundCap: number;
   /** GitHub OAuth (operator login). Empty strings = OAuth disabled. */
   oauthClientId: string;
   oauthClientSecret: string;
@@ -367,6 +372,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     reviewApproveMaxSeverity: env.GITHUB_REVIEW_APPROVE_MAX_SEVERITY?.trim()
       ? parseSeverity(env.GITHUB_REVIEW_APPROVE_MAX_SEVERITY, "low", "GITHUB_REVIEW_APPROVE_MAX_SEVERITY")
       : null,
+    reviewRoundCap: Math.max(0, parseInteger(env.GITHUB_REVIEW_ROUND_CAP, 3)),
     allowedGithubAccountIds: parseIdList(env.ALLOWED_GITHUB_ACCOUNT_IDS, "ALLOWED_GITHUB_ACCOUNT_IDS"),
     allowedGithubRepositoryIds: parseIdList(env.ALLOWED_GITHUB_REPOSITORY_IDS, "ALLOWED_GITHUB_REPOSITORY_IDS"),
     overrideAuthors: parseCsv(env.MAOMAO_OVERRIDE_AUTHORS).map((login) => login.toLowerCase()),

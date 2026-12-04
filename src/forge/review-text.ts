@@ -90,6 +90,8 @@ export function buildReviewBody(input: {
   withheldCount?: number;
   /** The offending path refs — published so a legitimately suppressed finding is investigable. Paths name files; they cannot carry file contents. */
   withheldRefs?: string[];
+  /** Issue #261: prebuilt cap-path section from the jobs layer. */
+  capSection?: string;
 }): string {
   const marker = reviewMarker(input.headSha);
   const header = [
@@ -98,6 +100,9 @@ export function buildReviewBody(input: {
     "",
   ].join("\n");
   let body = `${header}${input.summary.trim()}\n`;
+  if (input.capSection) {
+    body += `\n${input.capSection}`;
+  }
   const demoted = input.demoted ?? [];
   if (demoted.length > 0) {
     const shown = demoted.slice(0, input.demotedLimit ?? DEMOTED_BODY_LIMIT);

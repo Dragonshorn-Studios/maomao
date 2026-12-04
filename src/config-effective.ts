@@ -340,6 +340,12 @@ export function effectiveConfigEntries(
     "GITHUB_REVIEW_ALLOW_REQUEST_CHANGES",
     boolLabel(config.reviewAllowRequestChanges),
   );
+  row(
+    "Publishing",
+    "Review-round cap",
+    "GITHUB_REVIEW_ROUND_CAP",
+    config.reviewRoundCap > 0 ? String(config.reviewRoundCap) : "disabled",
+  );
   row("Publishing", "Post empty reviews", "POST_EMPTY_REVIEW", boolLabel(config.postEmptyReview));
   row(
     "Publishing",

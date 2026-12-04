@@ -7,6 +7,7 @@ import {
   toInlineComments,
 } from "./client.js";
 import { reviewMarker } from "../prompts.js";
+import { buildCapReviewSection } from "../jobs/review-rounds.js";
 
 describe("GitHub review payload", () => {
   it("always builds a COMMENT-oriented body anchored to the SHA", () => {
@@ -155,5 +156,23 @@ describe("inline comment selection", () => {
   it("keeps the body unchanged when nothing was demoted", () => {
     const body = buildReviewBody({ headSha: "abc123", summary: "sum", findingsCount: 0, reviewerCount: 1 });
     expect(body).not.toContain("not shown inline");
+  });
+
+  it("appends the review-round cap section with the stable marker", () => {
+    const body = buildReviewBody({
+      headSha: "abc123",
+      summary: "sum",
+      findingsCount: 1,
+      reviewerCount: 1,
+      capSection: buildCapReviewSection({
+        path: "request_changes",
+        roundCount: 3,
+        cap: 3,
+        findings: [{ severity: "medium", summary: "leftover", file: "a.ts", line: 2 }],
+      }),
+    });
+    expect(body).toContain("<!-- maomao-review-cap-reached -->");
+    expect(body).toContain("human must decide");
+    expect(body).toContain("**medium**: leftover — `a.ts:2`");
   });
 });

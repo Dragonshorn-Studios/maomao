@@ -7,6 +7,7 @@ import {
   escalationMarker,
   isBotActor,
   mentionsEscalateCommand,
+  mentionsResetRoundsCommand,
   mentionsReviewCommand,
   parseEscalationMarker,
   parseExternalTargetsJson,
@@ -114,6 +115,16 @@ describe("escalation marker and loop guards", () => {
     expect(mentionsReviewCommand("@mergehenna review", ["mergehenna", "maomao"])).toBe(true);
     expect(mentionsReviewCommand("@maomao review", ["mergehenna", "maomao"])).toBe(true);
     expect(mentionsReviewCommand("some @maomao review discussion", ["mergehenna"])).toBe(false);
+  });
+
+  it("recognizes @mention and /maomao reset-rounds", () => {
+    expect(mentionsResetRoundsCommand("@maomao reset-rounds", "maomao")).toBe(true);
+    expect(mentionsResetRoundsCommand("/maomao reset-rounds please", "maomao")).toBe(true);
+    expect(mentionsResetRoundsCommand("/maomao reset-rounds", "mergehenna")).toBe(true);
+    expect(mentionsResetRoundsCommand("@maomao reset-rounds", "mergehenna")).toBe(false);
+    expect(mentionsResetRoundsCommand("@mergehenna reset-rounds", ["mergehenna", "maomao"])).toBe(true);
+    expect(mentionsResetRoundsCommand("@maomao review", "maomao")).toBe(false);
+    expect(mentionsResetRoundsCommand("reset-rounds", "maomao")).toBe(false);
   });
 
   it("is idempotent per provider, repo, PR, SHA, and policy", () => {

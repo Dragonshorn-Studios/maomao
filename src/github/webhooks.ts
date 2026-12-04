@@ -28,12 +28,22 @@ import {
   commentLooksLikeMaomaoEscalation,
   isBotActor,
   mentionsEscalateCommand,
+  mentionsResetRoundsCommand,
   mentionsReviewCommand,
 } from "../routing/escalation.js";
+import { REVIEW_CAP_MARKER } from "../jobs/review-rounds.js";
+import {
+  REVIEW_CAP_CHECK_LABEL,
+  REVIEW_CAP_CHECK_NAME,
+  REVIEW_CAP_EXTERNAL_PREFIX,
+  reviewCapCheckInput,
+} from "../checks/review-cap.js";
+import { REVIEW_CHECK_NAME, ReviewCheckPublisher } from "../checks/review-check.js";
+import { ForgeRegistry } from "../forge/registry.js";
+import { DEFAULT_FORGE_SCOPE } from "../forge/types.js";
 import { enqueueClaimResult, emitWebhookHandled, recordWebhookDelivery } from "../forge/deliveries.js";
 import { logForgeWrite } from "../telemetry/forge-log.js";
 import { mergeGroupMetadata, mergeGroupPrimaryPrNumber, parseMergeGroupPayload } from "./merge-group.js";
-import { REVIEW_CHECK_NAME } from "../checks/review-check.js";
 import { MERGE_READINESS_NAME } from "../merge/lifecycle.js";
 import { TRUSTED_CHECK_NAMES, trustedCheckNativeName } from "../checks/trusted.js";
 
@@ -764,6 +774,11 @@ async function handleIssueComment(input: {
   if (commentLooksLikeMaomaoEscalation(body)) {
     return { status: 202, body: { ok: true, ignored: true, reason: "ignored maomao marker comment" } };
   }
+  // "@<bot> reset-rounds" / "/maomao reset-rounds" — human reset of the
+  // per-PR review-round cap (issue #261). A later push is not a reset.
+  if (mentionsResetRoundsCommand(body, mentionNames)) {
+    return handleResetRoundsCommand(input, payload);
+  }
   // "@<bot> review" — explicit re-review request: enqueues a fresh full
   // specialist pass on the current head, never a verify-first run.
   if (mentionsReviewCommand(body, mentionNames)) {
@@ -1140,8 +1155,213 @@ async function handleReviewCommand(
   return finish("review", { ok: true, created: true, jobId: rerun.jobId, enqueue: rerun.enqueue });
 }
 
+/**
+ * Human reset for the per-PR review-round cap (issue #261). A later push is
+ * not a reset. Operators comment `@maomao reset-rounds` or `/maomao reset-rounds`
+ * with the same collaborator gate as `@maomao review`.
+ */
+async function handleResetRoundsCommand(
+  input: {
+    config: Config;
+    store: JobStore;
+    request: WebhookRequest;
+    github?: GithubPort & Partial<ManualTriggerPort>;
+  },
+  payload: IssueCommentWebhookPayload,
+): Promise<WebhookHandleResult> {
+  const actor = payload.comment?.user ?? payload.sender;
+  const actorLogin = actor?.login;
+  const installationId = numericId(payload.installation?.id);
+  const repoOwner = payload.repository?.owner?.login;
+  const repoName = payload.repository?.name;
+  const repoFullName = payload.repository?.full_name;
+  const prNumber = payload.issue?.number;
+  const commentId = numericId(payload.comment?.id);
+  if (
+    !installationId ||
+    !repoOwner ||
+    !repoName ||
+    !repoFullName ||
+    !prNumber ||
+    !actorLogin ||
+    !input.github
+  ) {
+    return { status: 202, body: { ok: true, ignored: true, reason: "missing github context for reset-rounds" } };
+  }
+
+  const finish = (result: string, body: Record<string, unknown>): WebhookHandleResult => {
+    input.store.claimWebhookDelivery(input.request.deliveryId, input.request.event, result);
+    if (commentId != null) input.store.claimReviewCommand(String(commentId), input.request.deliveryId, "reset-rounds", result);
+    return { status: 200, body };
+  };
+
+  if (commentId != null && input.store.hasReviewCommand(String(commentId))) {
+    return finish("duplicate", { ok: true, duplicate: true, reason: "duplicate command comment" });
+  }
+
+  const reply = async (text: string): Promise<void> => {
+    try {
+      const posted = await input.github?.createIssueComment?.({
+        installationId,
+        owner: repoOwner,
+        repo: repoName,
+        pullNumber: prNumber,
+        body: text,
+      });
+      logForgeWrite(input.store, {
+        op: "reply",
+        outcome: "posted",
+        repo: repoFullName,
+        pr: prNumber,
+        id: posted?.id ?? null,
+        url: posted?.url || null,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logForgeWrite(input.store, {
+        op: "reply",
+        outcome: "failed",
+        repo: repoFullName,
+        pr: prNumber,
+        error: message,
+      });
+    }
+  };
+
+  const permission = await input.github.getCollaboratorPermission(installationId, repoOwner, repoName, actorLogin);
+  if (!canIssueOverride(permission, payload.comment?.author_association)) {
+    return finish("reset-rounds-unauthorized", {
+      ok: true,
+      ignored: true,
+      reason: "actor is not authorized to reset review rounds",
+      actor: actorLogin,
+      permission,
+    });
+  }
+
+  let pull: ResolvedPull | undefined;
+  try {
+    if (typeof input.github.getPull === "function") {
+      pull = await input.github.getPull(installationId, repoOwner, repoName, prNumber);
+    }
+  } catch {
+    // Cycle reset still proceeds; GitHub writes below are skipped without a head SHA.
+  }
+
+  const auth = rejectUnauthorized(input.config, {
+    installationId: pull?.installationId || installationId,
+    accountId: pull?.accountId || numericId(payload.installation?.account?.id) || numericId(payload.repository?.owner?.id),
+    repositoryId: pull?.repositoryId || numericId(payload.repository?.id),
+  });
+  if (!auth.ok) {
+    return finish("reset-rounds-unauthorized-target", { ok: true, ignored: true, reason: auth.reason });
+  }
+
+  const cycleKey = {
+    provider: DEFAULT_FORGE_SCOPE.provider,
+    provider_instance: DEFAULT_FORGE_SCOPE.instance,
+    repo_full_name: repoFullName,
+    pr_number: prNumber,
+  };
+  input.store.resetReviewCycle(cycleKey, actorLogin);
+
+  const headSha = pull?.headSha;
+  const capEnabled = input.config.reviewRoundCap > 0;
+  let checkUpdated = false;
+  const check = capEnabled
+    ? reviewCapCheckInput({
+        round: {
+          shas: [],
+          roundCount: 0,
+          cap: input.config.reviewRoundCap,
+          capEnabled: true,
+          capReached: false,
+          resetAt: null,
+        },
+        reset: true,
+      })
+    : undefined;
+  if (headSha && check) {
+    const jobAtHead = input.store.reviewJobForComparison(repoFullName, prNumber, headSha);
+    const fallbackRound = input.store.listPublishedReviewRounds(repoFullName, prNumber).at(-1);
+    const fallbackJob = fallbackRound ? input.store.getJob(fallbackRound.id) : undefined;
+    const auditJob = jobAtHead ?? (fallbackJob ? { ...fallbackJob, head_sha: headSha } : undefined);
+    if (auditJob) {
+      const publisher = new ReviewCheckPublisher(
+        {
+          store: input.store,
+          forge: new ForgeRegistry(input.github, input.config.github.appSlug),
+          config: input.config,
+          publicUrl: input.config.publicUrl,
+        },
+        {
+          name: REVIEW_CAP_CHECK_NAME,
+          label: REVIEW_CAP_CHECK_LABEL,
+          externalPrefix: REVIEW_CAP_EXTERNAL_PREFIX,
+        },
+      );
+      await publisher.publish(auditJob, check);
+      const published = input.store.getCheckPublication({
+        provider: auditJob.provider,
+        providerInstance: auditJob.provider_instance,
+        repoFullName,
+        prNumber,
+        headSha: auditJob.head_sha,
+        name: REVIEW_CAP_CHECK_NAME,
+      });
+      checkUpdated = Boolean(published?.published_at);
+    }
+  }
+
+  if (headSha && input.github.dismissReview && input.github.listReviews) {
+    try {
+      const reviews = await input.github.listReviews(installationId, repoOwner, repoName, prNumber);
+      for (const review of reviews) {
+        if (review.dismissed) continue;
+        if (review.verdict !== "REQUEST_CHANGES") continue;
+        if (!(review.body ?? "").includes(REVIEW_CAP_MARKER)) continue;
+        if (!isMaomaoLogin(review.userLogin, input.config.github.appSlug)) continue;
+        try {
+          await input.github.dismissReview({
+            installationId,
+            owner: repoOwner,
+            repo: repoName,
+            pullNumber: prNumber,
+            reviewId: review.id,
+            message: "Review-round cap was reset by an operator.",
+          });
+        } catch (error) {
+          console.warn(
+            `reset-rounds: could not dismiss cap review ${review.id} on ${repoFullName}#${prNumber}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+    } catch (error) {
+      console.warn(
+        `reset-rounds: could not list reviews for ${repoFullName}#${prNumber}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  const replyLines = [
+    "Review-round cap reset. The next Maomao review starts a new cycle; a push without this command does not.",
+  ];
+  if (!capEnabled) {
+    replyLines.push("`maomao/review-cap` is not published because `GITHUB_REVIEW_ROUND_CAP` is 0.");
+  } else if (checkUpdated) {
+    replyLines.push("If `maomao/review-cap` was failing, it is now non-failing on this head.");
+  } else {
+    replyLines.push(
+      "`maomao/review-cap` could not be republished on this head (missing pull metadata, Checks permission, or API error). Confirm the check on GitHub; the next review will republish it.",
+    );
+  }
+  await reply(replyLines.join(" "));
+  return finish("reset-rounds", { ok: true, reset: true, actor: actorLogin, checkUpdated, capEnabled });
+}
+
 const RERUNNABLE_CHECK_NAMES = new Set([
   REVIEW_CHECK_NAME,
+  REVIEW_CAP_CHECK_NAME,
   MERGE_READINESS_NAME,
   ...TRUSTED_CHECK_NAMES.map((name) => trustedCheckNativeName(name)),
 ]);

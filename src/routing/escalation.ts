@@ -164,6 +164,18 @@ export function mentionsReviewCommand(body: string, mentionNames: string | reado
   return new RegExp(`(^|\\s)@(?:${mentions})(?:\\[bot\\])?\\s+(?:re-?)?review\\b`, "i").test(body);
 }
 
+/**
+ * "@<bot> reset-rounds" or "/maomao reset-rounds": human reset of the
+ * per-PR review-round cap. `/maomao` is a stable slash alias even when the
+ * mention name is renamed; the @mention form uses configured names.
+ */
+export function mentionsResetRoundsCommand(body: string, mentionNames: string | readonly string[]): boolean {
+  const mentions = mentionAlternation(mentionNames);
+  const atCommand = new RegExp(`(^|\\s)@(?:${mentions})(?:\\[bot\\])?\\s+reset-rounds\\b`, "i");
+  const slashCommand = new RegExp(`(^|\\s)/(?:${mentions}|maomao)(?:\\[bot\\])?\\s+reset-rounds\\b`, "i");
+  return atCommand.test(body) || slashCommand.test(body);
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

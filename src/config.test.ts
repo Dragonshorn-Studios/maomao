@@ -94,6 +94,13 @@ describe("loadConfig", () => {
     expect(config.opencode.maxRetries).toBe(1);
     expect(config.issueCreationEnabled).toBe(false);
     expect(config.jobSummaries).toBe(true);
+    expect(config.reviewRoundCap).toBe(3);
+  });
+
+  it("parses GITHUB_REVIEW_ROUND_CAP and treats 0 as disabled", () => {
+    expect(loadConfig({ GITHUB_REVIEW_ROUND_CAP: "5" }).reviewRoundCap).toBe(5);
+    expect(loadConfig({ GITHUB_REVIEW_ROUND_CAP: "0" }).reviewRoundCap).toBe(0);
+    expect(loadConfig({ GITHUB_REVIEW_ROUND_CAP: "-2" }).reviewRoundCap).toBe(0);
   });
 
   it("enables terminal job summaries by default and honors JOB_SUMMARIES=false", () => {

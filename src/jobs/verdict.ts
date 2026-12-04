@@ -28,6 +28,12 @@ export interface ReviewEventInput {
    */
   withheldCount?: number;
   stale: boolean;
+  /**
+   * Issue #261: once the per-PR review-round cap is reached, cap-path verdicts
+   * bypass GITHUB_REVIEW_ALLOW_APPROVE / GITHUB_REVIEW_ALLOW_REQUEST_CHANGES.
+   * Earlier rounds keep those flags. Stale jobs still stay comment-only.
+   */
+  reviewCap?: { reached: boolean; path?: "approve" | "request_changes"; reason?: string };
 }
 
 export interface ReviewEventDecision {
@@ -42,6 +48,12 @@ export interface ReviewEventDecision {
 export function resolveReviewEvent(input: ReviewEventInput): ReviewEventDecision {
   if (input.stale) {
     return { event: "COMMENT", reason: "job is stale; comment-only" };
+  }
+  if (input.reviewCap?.reached && input.reviewCap.path) {
+    return {
+      event: input.reviewCap.path === "approve" ? "APPROVE" : "REQUEST_CHANGES",
+      reason: input.reviewCap.reason ?? "review-round cap reached",
+    };
   }
   if (!input.allReviewersDone) {
     return { event: "COMMENT", reason: "one or more reviewers did not finish cleanly; comment-only" };
