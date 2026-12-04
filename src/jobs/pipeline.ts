@@ -3540,13 +3540,17 @@ async function publishReview(
     (already && decision.event === "REQUEST_CHANGES" && already.verdict != null && already.verdict !== "REQUEST_CHANGES");
   if (already && !escalatesExisting) {
     deps.store.log(job.id, `Review already exists for ${job.head_sha}; skipping publish`);
+    const deliveredEvent =
+      already.verdict === "APPROVE" || already.verdict === "COMMENT" || already.verdict === "REQUEST_CHANGES"
+        ? already.verdict
+        : "COMMENT";
     deps.store.patchJob(job.id, {
-      review_event: decision.event,
+      review_event: deliveredEvent,
       review_event_reason: capPath
-        ? `existing maomao cap-path ${decision.event} review found by marker`
+        ? `existing maomao cap-path ${deliveredEvent} review found by marker`
         : "existing maomao review found by marker",
     });
-    return { clean, event: decision.event, capPath, posted: { ...already, postedFingerprints: [] } };
+    return { clean, event: deliveredEvent, capPath, posted: { ...already, postedFingerprints: [] } };
   }
   if (already && escalatesExisting) {
     deps.store.log(

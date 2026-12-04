@@ -1313,9 +1313,13 @@ async function handleResetRoundsCommand(
     }
   }
 
+  let dismissSweepRan = false;
+  let dismissedCapReviews = 0;
+  let dismissListFailed = false;
   if (headSha && input.github.dismissReview && input.github.listReviews) {
     try {
       const reviews = await input.github.listReviews(installationId, repoOwner, repoName, prNumber);
+      dismissSweepRan = true;
       for (const review of reviews) {
         if (!isBlockingCapReview(review)) continue;
         if (!isMaomaoLogin(review.userLogin, input.config.github.appSlug)) continue;
@@ -1328,6 +1332,7 @@ async function handleResetRoundsCommand(
             reviewId: review.id,
             message: "Review-round cap was reset by an operator.",
           });
+          dismissedCapReviews += 1;
         } catch (error) {
           console.warn(
             `reset-rounds: could not dismiss cap review ${review.id} on ${repoFullName}#${prNumber}: ${error instanceof Error ? error.message : String(error)}`,
@@ -1335,6 +1340,7 @@ async function handleResetRoundsCommand(
         }
       }
     } catch (error) {
+      dismissListFailed = true;
       console.warn(
         `reset-rounds: could not list reviews for ${repoFullName}#${prNumber}: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -1343,8 +1349,24 @@ async function handleResetRoundsCommand(
 
   const replyLines = [
     "Review-round cap reset. The next Maomao review starts a new cycle; a push without this command does not.",
-    "Cap-path REQUEST_CHANGES reviews from Maomao were dismissed; standing cap-path APPROVE reviews are not withdrawn.",
   ];
+  if (dismissSweepRan && dismissedCapReviews > 0) {
+    replyLines.push(
+      `Dismissed ${dismissedCapReviews} cap-path REQUEST_CHANGES review(s). Standing cap-path APPROVE reviews are not withdrawn.`,
+    );
+  } else if (dismissSweepRan) {
+    replyLines.push(
+      "No standing cap-path REQUEST_CHANGES reviews to dismiss. Standing cap-path APPROVE reviews are not withdrawn.",
+    );
+  } else if (!headSha) {
+    replyLines.push(
+      "Could not list or dismiss cap-path REQUEST_CHANGES reviews (missing pull metadata). Standing cap-path APPROVE reviews are not withdrawn.",
+    );
+  } else if (dismissListFailed) {
+    replyLines.push(
+      "Could not list or dismiss cap-path REQUEST_CHANGES reviews (API error). Standing cap-path APPROVE reviews are not withdrawn.",
+    );
+  }
   if (!capEnabled) {
     replyLines.push("`maomao/review-cap` is not published because `GITHUB_REVIEW_ROUND_CAP` is 0.");
   } else if (checkUpdated) {

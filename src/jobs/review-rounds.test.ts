@@ -96,6 +96,19 @@ describe("countDistinctPublishedShas", () => {
     expect(latestPublishedHeadSha(rounds)).toBe("ccc");
     expect(latestPublishedHeadSha(rounds, { excludeJobId: 3 })).toBe("bbb");
   });
+
+  it("applies the reset since filter and breaks finishedAt ties by job id", () => {
+    const rounds = [
+      round({ id: 1, headSha: "aaa", finishedAt: "2026-01-01T00:00:01Z" }),
+      round({ id: 2, headSha: "bbb", finishedAt: "2026-01-01T00:00:02Z" }),
+      round({ id: 3, headSha: "ccc", finishedAt: "2026-01-01T00:00:02Z" }),
+    ];
+    expect(latestPublishedHeadSha(rounds)).toBe("ccc");
+    expect(latestPublishedHeadSha(rounds, { since: "2026-01-01T00:00:01Z" })).toBe("ccc");
+    expect(latestPublishedHeadSha(rounds, { since: "2026-01-01T00:00:03Z" })).toBeUndefined();
+    expect(countDistinctPublishedShas(rounds, { since: "2026-01-01T00:00:02Z" }).shas).toEqual([]);
+    expect(latestPublishedHeadSha(rounds, { since: "2026-01-01T00:00:02Z" })).toBeUndefined();
+  });
 });
 
 describe("isBlockingCapReview", () => {
@@ -354,6 +367,34 @@ describe("JobStore review-round cycle", () => {
     const state = store.reviewRoundState(recycled, 3);
     expect(state.shas.sort()).toEqual(["sha1", "sha2", "sha3"]);
     expect(state.capReached).toBe(true);
+  });
+
+  it("does not count a rerun of the post-reset latest head toward the cap", () => {
+    const store = new JobStore(openDb(":memory:"));
+    const first = enqueuePublished(store, "sha1");
+    store.resetReviewCycle(first, "alice");
+    const afterReset = enqueuePublished(store, "sha2");
+    expect(store.retireJobDedupKey(afterReset.id, `rereview:${afterReset.id}`)).toBe(true);
+    const rerun = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 1,
+      prNumber: 12,
+      prTitle: "Change",
+      prBody: "",
+      prHtmlUrl: "",
+      prAuthor: "dev",
+      baseSha: "base",
+      headSha: "sha2",
+      baseRef: "main",
+      headRef: "feat",
+      reviewers: [],
+    }).job;
+    const state = store.reviewRoundState(rerun, 3);
+    expect(state.shas).toEqual([]);
+    expect(state.roundCount).toBe(0);
+    expect(state.capReached).toBe(false);
   });
 
   it("does not re-arm cap_reached_at after a reset when the write still has a stale reset token", () => {

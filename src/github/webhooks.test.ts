@@ -892,6 +892,7 @@ describe("webhook handling", () => {
     });
     expect(result.body.reset).toBe(true);
     expect(store.reviewRoundState(queued, 3).capReached).toBe(false);
+    expect(comments.at(-1)?.body).toMatch(/Dismissed 1 cap-path REQUEST_CHANGES/i);
     expect(checks.at(-1)?.name).toBe("maomao/review-cap");
     expect(checks.at(-1)?.conclusion).toBe("success");
     expect(
@@ -1100,6 +1101,32 @@ describe("webhook handling", () => {
       }),
     ).toBeUndefined();
     expect(comments.at(-1)?.body).toMatch(/no review job exists at this head/i);
+  });
+
+  it("does not claim cap-path reviews were dismissed when pull metadata is missing", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      GITHUB_APP_SLUG: "maomao",
+      REVIEWER_ROLES: "correctness",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const { github, comments } = stackGithub({ pulls: {} });
+    const body = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9406, body: "@maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github,
+      request: { event: "issue_comment", deliveryId: "rr-no-pull", signature: sign(secret, body), rawBody: body },
+    });
+    expect(result.body.reset).toBe(true);
+    expect(comments.at(-1)?.body).toMatch(/missing pull metadata/i);
+    expect(comments.at(-1)?.body).not.toMatch(/were dismissed/i);
+    expect(comments.at(-1)?.body).toMatch(/Could not list or dismiss/i);
   });
 
   it("reruns a Maomao check-run as a full exact-head review", async () => {

@@ -39,7 +39,10 @@ function isCountablePublishedRound(
   if (opts.excludeJobId != null && round.id === opts.excludeJobId) return false;
   if (!round.githubReviewId) return false;
   if (round.state !== "completed" && round.state !== "stale") return false;
-  if (opts.since && (round.finishedAt ?? "") < opts.since) return false;
+  // Inclusive: a round that finished in the same millisecond as reset_at is
+  // still the old cycle. A later publish in that same ms is under-counted
+  // rather than inflating the new cycle toward the cap.
+  if (opts.since && (round.finishedAt ?? "") <= opts.since) return false;
   return Boolean(round.headSha);
 }
 

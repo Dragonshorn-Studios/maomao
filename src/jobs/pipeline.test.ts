@@ -4192,6 +4192,72 @@ describe("review-round cap (issue #261)", () => {
     expect(checks.filter((check) => check.name === "maomao/review-cap").at(-1)?.conclusion).toBe("failure");
   });
 
+  it("records the delivered verdict when skipping a non-cap same-SHA review", async () => {
+    const store = new JobStore(openDb(":memory:"));
+    const posted: Array<{ event?: string; body: string }> = [];
+    const checks: Array<{ name?: string; conclusion?: string; title?: string; summary?: string }> = [];
+    const { config, github, opencode } = capPipeline({
+      severity: "low",
+      headSha: "skipcomment",
+      posted,
+      checks,
+      env: { GITHUB_REVIEW_ALLOW_APPROVE: "true", POST_EMPTY_REVIEW: "true" },
+    });
+    const githubWithExisting = {
+      ...github,
+      listReviews: async () => [
+        {
+          id: 13,
+          body: `${reviewMarker("skipcomment")}\nprior comment`,
+          verdict: "COMMENT" as const,
+          userLogin: "maomao[bot]",
+        },
+      ],
+    };
+    const created = store.enqueue({ ...jobInput("skipcomment"), reviewers: [], reviewMode: "verify" });
+    await createPipeline({
+      config,
+      store,
+      github: githubWithExisting,
+      checkout: await fixtureCheckout(),
+      opencode,
+    }).run(created.job.id);
+    expect(posted).toEqual([]);
+    expect(store.getJob(created.job.id)?.review_event).toBe("COMMENT");
+    expect(store.getJob(created.job.id)?.review_event).not.toBe("APPROVE");
+  });
+
+  it("records an existing cap-path APPROVE when skipping a matching same-SHA rerun", async () => {
+    const store = new JobStore(openDb(":memory:"));
+    seedPublishedRound(store, "skipapp1");
+    seedPublishedRound(store, "skipapp2");
+    seedPublishedRound(store, "skipapp3");
+    const posted: Array<{ event?: string; body: string }> = [];
+    const checks: Array<{ name?: string; conclusion?: string; title?: string; summary?: string }> = [];
+    const { config, github, opencode } = capPipeline({ severity: "low", headSha: "skipapp4", posted, checks });
+    const githubWithExisting = {
+      ...github,
+      listReviews: async () => [
+        {
+          id: 14,
+          body: `${reviewMarker("skipapp4")}\n${REVIEW_CAP_MARKER}\ncap`,
+          verdict: "APPROVE" as const,
+          userLogin: "maomao[bot]",
+        },
+      ],
+    };
+    const created = store.enqueue({ ...jobInput("skipapp4"), reviewers: [] });
+    await createPipeline({
+      config,
+      store,
+      github: githubWithExisting,
+      checkout: await fixtureCheckout(),
+      opencode,
+    }).run(created.job.id);
+    expect(posted).toEqual([]);
+    expect(store.getJob(created.job.id)?.review_event).toBe("APPROVE");
+  });
+
   it("dismisses a cap-path review posted after a concurrent reset", async () => {
     const store = new JobStore(openDb(":memory:"));
     seedPublishedRound(store, "racesha1");
@@ -4349,6 +4415,57 @@ describe("review-round cap (issue #261)", () => {
       checkout: await fixtureCheckout(),
       opencode,
     }).run(created.job.id);
+    expect(store.getJob(created.job.id)?.review_mode).not.toBe("carried");
+    expect(posted[0]?.event).toBe("REQUEST_CHANGES");
+    expect(posted[0]?.body).toContain(REVIEW_CAP_MARKER);
+  });
+
+  it("takes the cap path when an older published SHA is force-pushed after N rounds", async () => {
+    const store = new JobStore(openDb(":memory:"));
+    const first = seedPublishedRound(store, "recycle1");
+    seedPublishedRound(store, "recycle2");
+    const third = seedPublishedRound(store, "recycle3");
+    store.patchJob(third.id, { review_event: "APPROVE", github_review_id: "77" });
+    expect(store.retireJobDedupKey(first.id, `rereview:${first.id}`)).toBe(true);
+    const posted: Array<{ event?: string; body: string }> = [];
+    const checks: Array<{ name?: string; conclusion?: string; title?: string; summary?: string }> = [];
+    const { config, github, opencode } = capPipeline({
+      severity: "high",
+      headSha: "recycle1",
+      posted,
+      checks,
+      env: { GITHUB_REVIEW_ALLOW_APPROVE: "true" },
+    });
+    const trees: Record<string, string> = {
+      base: "base-tree",
+      recycle3: "head-tree",
+      recycle1: "head-tree",
+    };
+    const githubWithTrees = {
+      ...github,
+      listReviews: async () => [
+        { id: 77, body: "prior", commitId: "recycle3", userLogin: "maomao[bot]", verdict: "APPROVE" as const },
+      ],
+      dismissReview: async () => {},
+      getCommit: async (_installationId: number, _owner: string, _repo: string, ref: string) => ({
+        sha: ref,
+        message: "",
+        treeSha: trees[ref] ?? "other-tree",
+      }),
+    };
+    const created = store.enqueue({
+      ...jobInput("recycle1"),
+      reviewers: [],
+      webhookEvent: "pull_request.synchronize",
+    });
+    await createPipeline({
+      config,
+      store,
+      github: githubWithTrees,
+      checkout: await fixtureCheckout(),
+      opencode,
+    }).run(created.job.id);
+    expect(created.job.id).not.toBe(first.id);
     expect(store.getJob(created.job.id)?.review_mode).not.toBe("carried");
     expect(posted[0]?.event).toBe("REQUEST_CHANGES");
     expect(posted[0]?.body).toContain(REVIEW_CAP_MARKER);
