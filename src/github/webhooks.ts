@@ -28,15 +28,22 @@ import {
   commentLooksLikeMaomaoEscalation,
   isBotActor,
   mentionsEscalateCommand,
+  mentionsResetRoundsCommand,
   mentionsReviewCommand,
 } from "../routing/escalation.js";
-import { mentionsResetRoundsCommand, REVIEW_CAP_MARKER } from "../jobs/review-rounds.js";
-import { REVIEW_CAP_CHECK_NAME, reviewCapCheckInput, reviewCapExternalId } from "../checks/review-cap.js";
+import { REVIEW_CAP_MARKER } from "../jobs/review-rounds.js";
+import {
+  REVIEW_CAP_CHECK_LABEL,
+  REVIEW_CAP_CHECK_NAME,
+  REVIEW_CAP_EXTERNAL_PREFIX,
+  reviewCapCheckInput,
+} from "../checks/review-cap.js";
+import { REVIEW_CHECK_NAME, ReviewCheckPublisher } from "../checks/review-check.js";
+import { ForgeRegistry } from "../forge/registry.js";
 import { DEFAULT_FORGE_SCOPE } from "../forge/types.js";
 import { enqueueClaimResult, emitWebhookHandled, recordWebhookDelivery } from "../forge/deliveries.js";
 import { logForgeWrite } from "../telemetry/forge-log.js";
 import { mergeGroupMetadata, mergeGroupPrimaryPrNumber, parseMergeGroupPayload } from "./merge-group.js";
-import { REVIEW_CHECK_NAME } from "../checks/review-check.js";
 import { MERGE_READINESS_NAME } from "../merge/lifecycle.js";
 import { TRUSTED_CHECK_NAMES, trustedCheckNativeName } from "../checks/trusted.js";
 
@@ -1259,75 +1266,50 @@ async function handleResetRoundsCommand(
   input.store.resetReviewCycle(cycleKey, actorLogin);
 
   const headSha = pull?.headSha;
+  const capEnabled = input.config.reviewRoundCap > 0;
   let checkUpdated = false;
-  if (headSha && input.github.upsertCheckRun) {
-    const round = {
-      shas: [] as string[],
-      roundCount: 0,
-      cap: input.config.reviewRoundCap,
-      capEnabled: input.config.reviewRoundCap > 0,
-      capReached: false,
-      resetAt: null as string | null,
-    };
-    const check = reviewCapCheckInput({ round, reset: true });
-    if (check && check.status === "completed") {
-      const externalId = reviewCapExternalId({
-        provider: DEFAULT_FORGE_SCOPE.provider,
-        providerInstance: DEFAULT_FORGE_SCOPE.instance,
-        repoFullName,
-        prNumber,
-        headSha,
-      });
-      const publicationKey = {
-        provider: DEFAULT_FORGE_SCOPE.provider,
-        providerInstance: DEFAULT_FORGE_SCOPE.instance,
-        repoFullName,
-        prNumber,
-        headSha,
-        name: REVIEW_CAP_CHECK_NAME,
-      };
-      const auditJobId = input.store.listPublishedReviewRounds(repoFullName, prNumber).at(-1)?.id;
-      try {
-        if (auditJobId != null) {
-          input.store.beginCheckPublication({
-            ...publicationKey,
-            externalId,
-            jobId: auditJobId,
-            status: check.status,
-            conclusion: check.conclusion,
-            title: check.title ?? "Review-round cap reset",
-            summary: check.summary ?? "A human reset the review-round cap.",
-          });
-        }
-        const posted = await input.github.upsertCheckRun({
-          installationId,
-          owner: repoOwner,
-          repo: repoName,
-          headSha,
+  const check = capEnabled
+    ? reviewCapCheckInput({
+        round: {
+          shas: [],
+          roundCount: 0,
+          cap: input.config.reviewRoundCap,
+          capEnabled: true,
+          capReached: false,
+          resetAt: null,
+        },
+        reset: true,
+      })
+    : undefined;
+  if (headSha && check) {
+    const jobAtHead = input.store.reviewJobForComparison(repoFullName, prNumber, headSha);
+    const fallbackRound = input.store.listPublishedReviewRounds(repoFullName, prNumber).at(-1);
+    const fallbackJob = fallbackRound ? input.store.getJob(fallbackRound.id) : undefined;
+    const auditJob = jobAtHead ?? (fallbackJob ? { ...fallbackJob, head_sha: headSha } : undefined);
+    if (auditJob) {
+      const publisher = new ReviewCheckPublisher(
+        {
+          store: input.store,
+          forge: new ForgeRegistry(input.github, input.config.github.appSlug),
+          config: input.config,
+          publicUrl: input.config.publicUrl,
+        },
+        {
           name: REVIEW_CAP_CHECK_NAME,
-          externalId,
-          status: "completed",
-          conclusion: check.conclusion,
-          title: check.title ?? "Review-round cap reset",
-          summary: check.summary ?? "A human reset the review-round cap.",
-        });
-        checkUpdated = true;
-        if (auditJobId != null) {
-          input.store.finishCheckPublication(publicationKey, {
-            nativeId: posted.id,
-            ...(posted.url ? { nativeUrl: posted.url } : {}),
-            published: true,
-          });
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (auditJobId != null) {
-          input.store.finishCheckPublication(publicationKey, { error: message.slice(0, 1000) });
-        }
-        console.warn(
-          `reset-rounds: could not republish ${REVIEW_CAP_CHECK_NAME} for ${repoFullName}#${prNumber}: ${message}`,
-        );
-      }
+          label: REVIEW_CAP_CHECK_LABEL,
+          externalPrefix: REVIEW_CAP_EXTERNAL_PREFIX,
+        },
+      );
+      await publisher.publish(auditJob, check);
+      const published = input.store.getCheckPublication({
+        provider: auditJob.provider,
+        providerInstance: auditJob.provider_instance,
+        repoFullName,
+        prNumber,
+        headSha: auditJob.head_sha,
+        name: REVIEW_CAP_CHECK_NAME,
+      });
+      checkUpdated = Boolean(published?.published_at);
     }
   }
 
@@ -1364,7 +1346,9 @@ async function handleResetRoundsCommand(
   const replyLines = [
     "Review-round cap reset. The next Maomao review starts a new cycle; a push without this command does not.",
   ];
-  if (checkUpdated) {
+  if (!capEnabled) {
+    replyLines.push("`maomao/review-cap` is not published because `GITHUB_REVIEW_ROUND_CAP` is 0.");
+  } else if (checkUpdated) {
     replyLines.push("If `maomao/review-cap` was failing, it is now non-failing on this head.");
   } else {
     replyLines.push(
@@ -1372,7 +1356,7 @@ async function handleResetRoundsCommand(
     );
   }
   await reply(replyLines.join(" "));
-  return finish("reset-rounds", { ok: true, reset: true, actor: actorLogin, checkUpdated });
+  return finish("reset-rounds", { ok: true, reset: true, actor: actorLogin, checkUpdated, capEnabled });
 }
 
 const RERUNNABLE_CHECK_NAMES = new Set([

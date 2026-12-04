@@ -95,6 +95,7 @@ import {
 } from "../checks/review-cap.js";
 import {
   REVIEW_CAP_MARKER,
+  remainingFindingsForCap,
   resolveReviewCapPath,
   reviewCapReason,
   reviewRoundCapFor,
@@ -3466,9 +3467,24 @@ async function publishReview(
     (carriedVerdict === "APPROVE" && deps.config.reviewAllowApprove) ||
     (carriedVerdict === "REQUEST_CHANGES" && deps.config.reviewAllowRequestChanges);
   const roundState = deps.store.reviewRoundState(job, reviewRoundCapFor(job, deps.config.reviewRoundCap));
-  const capTrustworthy = allReviewersDone && !aggregatorFallback && !withheldCount && !deps.store.isStale(job.id);
+  // Verify-mode jobs never create specialist runs, so `allReviewersDone` is
+  // false for them; the verifier + snapshot are the whole result. Cap
+  // trustworthiness follows that completed verify (or carry-forward) pass.
+  const capReviewersDone =
+    job.review_mode === "verify" || job.review_mode === "carried" || allReviewersDone;
+  const capTrustworthy = capReviewersDone && !aggregatorFallback && !withheldCount && !deps.store.isStale(job.id);
+  const capFindings = remainingFindingsForCap({
+    publishable: publishable.map((finding) => ({
+      severity: finding.severity,
+      summary: finding.summary,
+      file: finding.file,
+      line: finding.line,
+      fingerprint: finding.fingerprint,
+    })),
+    snapshotItems: snapshot.items,
+  });
   const capPath = roundState.capReached
-    ? resolveReviewCapPath({ findings: publishable, trustworthy: capTrustworthy })
+    ? resolveReviewCapPath({ findings: capFindings, trustworthy: capTrustworthy })
     : undefined;
   if (capPath) {
     deps.store.markReviewCapReached(job, roundState.resetAt);
@@ -3623,19 +3639,15 @@ async function publishReview(
     summary,
     findingsCount,
     reviewerCount,
-    demoted,
+    // Cap section already lists remaining findings; skip the demoted duplicate.
+    demoted: capPath ? [] : demoted,
     ...(capPath
       ? {
           capSection: buildCapReviewSection({
             path: capPath,
             roundCount: roundState.roundCount,
             cap: roundState.cap,
-            findings: publishable.map((finding) => ({
-              severity: finding.severity,
-              summary: finding.summary,
-              file: finding.file,
-              line: finding.line,
-            })),
+            findings: capFindings,
             limit: approvalBodyLimit,
           }),
         }
@@ -3737,7 +3749,36 @@ async function publishReview(
   for (const warning of posted.warnings ?? []) {
     deps.store.log(job.id, warning, "warn");
   }
-  return { clean, event: decision.event, capPath, posted: { ...posted, postedFingerprints, bodyPublishedFingerprints } };
+
+  // A reset-rounds command can land after we resolved the cap path but before
+  // this POST returned. The cap_reached_at fence already refuses to re-arm the
+  // cycle; withdraw a blocking cap review so the PR is not left REQUEST_CHANGES
+  // after the human reset, and drop capPath so maomao/review-cap is not-reached.
+  let publishedCapPath = capPath;
+  if (capPath) {
+    const afterPost = deps.store.reviewRoundState(job, reviewRoundCapFor(job, deps.config.reviewRoundCap));
+    if (!afterPost.capReached) {
+      deps.store.log(
+        job.id,
+        "Human reset the review-round cap while this review was publishing; withdrawing the cap verdict",
+        "warn",
+      );
+      publishedCapPath = undefined;
+      if (decision.event === "REQUEST_CHANGES" && forge.dismissReview) {
+        try {
+          await forge.dismissReview(target, posted.id, "Review-round cap was reset by an operator.");
+        } catch (error) {
+          deps.store.log(
+            job.id,
+            `Could not dismiss cap-path review ${posted.id} after reset: ${error instanceof Error ? error.message : String(error)}`,
+            "warn",
+          );
+        }
+      }
+    }
+  }
+
+  return { clean, event: decision.event, capPath: publishedCapPath, posted: { ...posted, postedFingerprints, bodyPublishedFingerprints } };
 }
 
 async function publishReviewCapCheck(

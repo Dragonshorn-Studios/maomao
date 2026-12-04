@@ -165,13 +165,50 @@ export function buildCapReviewSection(input: {
   ].join("\n");
 }
 
-export function mentionsResetRoundsCommand(body: string, mentionNames: string | readonly string[]): boolean {
-  const names = (Array.isArray(mentionNames) ? mentionNames : [mentionNames])
-    .map((name) => name.replace(/^@+/, "").replace(/\[bot\]$/i, ""))
-    .filter(Boolean);
-  if (names.length === 0) return false;
-  const mention = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  const atCommand = new RegExp(`(^|\\s)@(?:${mention})(?:\\[bot\\])?\\s+reset-rounds\\b`, "i");
-  const slashCommand = new RegExp(`(^|\\s)/(?:${mention}|maomao)(?:\\[bot\\])?\\s+reset-rounds\\b`, "i");
-  return atCommand.test(body) || slashCommand.test(body);
+/**
+ * Remaining findings for a cap-path verdict: newly publishable items plus
+ * still-open snapshot items (still_valid / moved / uncertain). Verify-mode
+ * jobs produce an empty aggregator list, so the snapshot is the only source
+ * of leftover severity.
+ */
+export function remainingFindingsForCap(input: {
+  publishable: Array<CapFindingLine & { fingerprint?: string }>;
+  snapshotItems: Array<{
+    fingerprint: string;
+    status: string;
+    severity?: string | null;
+    summary: string;
+    currentPath?: string | null;
+    originalPath?: string | null;
+    currentLine?: number | null;
+    originalLine?: number | null;
+  }>;
+}): CapFindingLine[] {
+  const seen = new Set<string>();
+  const remaining: CapFindingLine[] = [];
+  const add = (finding: CapFindingLine, fingerprint?: string) => {
+    const key = fingerprint || `${finding.summary}\0${finding.file ?? ""}\0${finding.line ?? ""}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    remaining.push({
+      severity: finding.severity,
+      summary: finding.summary,
+      file: finding.file,
+      line: finding.line,
+    });
+  };
+  for (const finding of input.publishable) add(finding, finding.fingerprint);
+  for (const item of input.snapshotItems) {
+    if (item.status === "resolved" || item.status === "dismissed") continue;
+    add(
+      {
+        severity: item.severity,
+        summary: item.summary,
+        file: item.currentPath ?? item.originalPath,
+        line: item.currentLine ?? item.originalLine,
+      },
+      item.fingerprint,
+    );
+  }
+  return remaining;
 }

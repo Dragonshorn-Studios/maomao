@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { openDb } from "../db.js";
 import { JobStore } from "./store.js";
+import { mentionsResetRoundsCommand } from "../routing/escalation.js";
 import {
   buildCapReviewSection,
   countDistinctPublishedShas,
-  mentionsResetRoundsCommand,
   onlyLowOrInfoFindings,
+  remainingFindingsForCap,
   REVIEW_CAP_MARKER,
   resolveReviewCapPath,
   reviewRoundCapFor,
@@ -115,6 +116,24 @@ describe("cap path selection", () => {
     expect(onlyLowOrInfoFindings([{ severity: "medium" }])).toBe(false);
     expect(resolveReviewCapPath({ findings: [{ severity: "high" }], trustworthy: true })).toBe("request_changes");
     expect(resolveReviewCapPath({ findings: [{ severity: "low" }], trustworthy: false })).toBe("request_changes");
+  });
+
+  it("treats empty remaining findings as approve-at-cap when trustworthy", () => {
+    expect(resolveReviewCapPath({ findings: remainingFindingsForCap({ publishable: [], snapshotItems: [] }), trustworthy: true })).toBe(
+      "approve",
+    );
+  });
+
+  it("includes still-open snapshot findings that verify-mode does not republish", () => {
+    const remaining = remainingFindingsForCap({
+      publishable: [],
+      snapshotItems: [
+        { fingerprint: "open-high", status: "still_valid", severity: "high", summary: "still broken", currentPath: "a.ts", currentLine: 3 },
+        { fingerprint: "gone", status: "resolved", severity: "high", summary: "fixed", currentPath: "b.ts", currentLine: 1 },
+      ],
+    });
+    expect(remaining).toEqual([{ severity: "high", summary: "still broken", file: "a.ts", line: 3 }]);
+    expect(resolveReviewCapPath({ findings: remaining, trustworthy: true })).toBe("request_changes");
   });
 
   it("lists remaining findings without bodies and includes the stable marker", () => {
