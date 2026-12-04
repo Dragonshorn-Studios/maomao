@@ -892,6 +892,7 @@ describe("webhook handling", () => {
     });
     expect(result.body.reset).toBe(true);
     expect(store.reviewRoundState(queued, 3).capReached).toBe(false);
+    expect(comments.at(-1)?.body).toMatch(/Dismissed 1 cap-path REQUEST_CHANGES/i);
     expect(checks.at(-1)?.name).toBe("maomao/review-cap");
     expect(checks.at(-1)?.conclusion).toBe("success");
     expect(
@@ -989,6 +990,315 @@ describe("webhook handling", () => {
     expect(result.body.capEnabled).toBe(false);
     expect(comments.at(-1)?.body).toMatch(/GITHUB_REVIEW_ROUND_CAP/i);
     expect(comments.at(-1)?.body).not.toMatch(/API error/i);
+  });
+
+  it("does not claim the cap check is green when reset republication fails", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      GITHUB_APP_SLUG: "maomao",
+      REVIEWER_ROLES: "correctness",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const job = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 42,
+      prNumber: 42,
+      prTitle: "PR 42",
+      prBody: "",
+      prHtmlUrl: "https://github.com/acme/widgets/pull/42",
+      prAuthor: "alice",
+      baseSha: "base42",
+      headSha: "head-d",
+      baseRef: "main",
+      headRef: "feat-42",
+      reviewers: [],
+    }).job;
+    const { github, comments } = stackGithub({ pulls: { 42: resolvedStackPull(42, { headSha: "head-d" }) } });
+    const githubThrowing = {
+      ...github,
+      upsertCheckRun: async () => {
+        throw new Error("Checks write denied");
+      },
+    };
+    const body = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9404, body: "@maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github: githubThrowing as unknown as GithubPort,
+      request: { event: "issue_comment", deliveryId: "rr-fail-pub", signature: sign(secret, body), rawBody: body },
+    });
+    expect(result.body.reset).toBe(true);
+    expect(result.body.checkUpdated).toBe(false);
+    expect(comments.at(-1)?.body).toMatch(/API error/i);
+    expect(comments.at(-1)?.body).not.toMatch(/now non-failing/i);
+    expect(store.getJob(job.id)?.head_sha).toBe("head-d");
+  });
+
+  it("does not pair a reset check audit row with an old job at a different head", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      GITHUB_APP_SLUG: "maomao",
+      REVIEWER_ROLES: "correctness",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const prior = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 42,
+      prNumber: 42,
+      prTitle: "PR 42",
+      prBody: "",
+      prHtmlUrl: "https://github.com/acme/widgets/pull/42",
+      prAuthor: "alice",
+      baseSha: "base42",
+      headSha: "head-c",
+      baseRef: "main",
+      headRef: "feat-42",
+      reviewers: [],
+    }).job;
+    store.patchJob(prior.id, { github_review_id: "rev-head-c", review_event: "COMMENT" });
+    store.setJobState(prior.id, "completed");
+    const checks: Array<{ name?: string; headSha?: string }> = [];
+    const { github, comments } = stackGithub({ pulls: { 42: resolvedStackPull(42, { headSha: "head-e" }) } });
+    const githubWithCap = {
+      ...github,
+      upsertCheckRun: async (input: { name?: string; headSha?: string }) => {
+        checks.push(input);
+        return { id: "cap-check", url: "u" };
+      },
+    };
+    const body = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9405, body: "@maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github: githubWithCap as unknown as GithubPort,
+      request: { event: "issue_comment", deliveryId: "rr-no-job", signature: sign(secret, body), rawBody: body },
+    });
+    expect(result.body.reset).toBe(true);
+    expect(result.body.checkUpdated).toBe(false);
+    expect(checks).toEqual([]);
+    expect(
+      store.getCheckPublication({
+        provider: prior.provider,
+        providerInstance: prior.provider_instance,
+        repoFullName: "acme/widgets",
+        prNumber: 42,
+        headSha: "head-e",
+        name: "maomao/review-cap",
+      }),
+    ).toBeUndefined();
+    expect(comments.at(-1)?.body).toMatch(/no review job exists at this head/i);
+  });
+
+  it("does not claim cap-path reviews were dismissed when pull metadata is missing", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      GITHUB_APP_SLUG: "maomao",
+      REVIEWER_ROLES: "correctness",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const { github, comments } = stackGithub({ pulls: { 42: resolvedStackPull(42, { headSha: "" }) } });
+    const body = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9406, body: "@maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github,
+      request: { event: "issue_comment", deliveryId: "rr-no-pull", signature: sign(secret, body), rawBody: body },
+    });
+    expect(result.body.reset).toBe(true);
+    expect(comments.at(-1)?.body).toMatch(/missing pull metadata/i);
+    expect(comments.at(-1)?.body).not.toMatch(/API error/i);
+    expect(comments.at(-1)?.body).not.toMatch(/were dismissed/i);
+    expect(comments.at(-1)?.body).toMatch(/Could not list or dismiss/i);
+  });
+
+  it("blames an API error when reset-rounds cannot resolve the pull", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      GITHUB_APP_SLUG: "maomao",
+      REVIEWER_ROLES: "correctness",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const { github, comments } = stackGithub({ pulls: {} });
+    const body = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9411, body: "@maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github,
+      request: { event: "issue_comment", deliveryId: "rr-pull-fail", signature: sign(secret, body), rawBody: body },
+    });
+    expect(result.body.reset).toBe(true);
+    expect(comments.at(-1)?.body).toMatch(/API error/i);
+    expect(comments.at(-1)?.body).not.toMatch(/missing pull metadata/i);
+    expect(comments.at(-1)?.body).not.toMatch(/were dismissed/i);
+  });
+
+  it("does not claim there are no standing cap-path reviews when dismissal fails", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      GITHUB_APP_SLUG: "maomao",
+      REVIEWER_ROLES: "correctness",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const { github, comments } = stackGithub({ pulls: { 42: resolvedStackPull(42, { headSha: "head-d" }) } });
+    const githubWithFailingDismiss = {
+      ...github,
+      listReviews: async () => [
+        {
+          id: 77,
+          body: "<!-- maomao-review-cap-reached -->\ncap",
+          userLogin: "maomao[bot]",
+          verdict: "REQUEST_CHANGES" as const,
+        },
+      ],
+      dismissReview: async () => {
+        throw new Error("Resource not accessible by integration");
+      },
+    };
+    const body = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9407, body: "@maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github: githubWithFailingDismiss as unknown as GithubPort,
+      request: { event: "issue_comment", deliveryId: "rr-dismiss-fail", signature: sign(secret, body), rawBody: body },
+    });
+    expect(result.body.reset).toBe(true);
+    expect(comments.at(-1)?.body).toMatch(/Could not dismiss 1 standing cap-path REQUEST_CHANGES/i);
+    expect(comments.at(-1)?.body).not.toMatch(/No standing cap-path REQUEST_CHANGES reviews to dismiss/i);
+  });
+
+  it("reports a partial cap-path dismissal failure instead of claiming a full sweep", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      GITHUB_APP_SLUG: "maomao",
+      REVIEWER_ROLES: "correctness",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const { github, comments } = stackGithub({ pulls: { 42: resolvedStackPull(42, { headSha: "head-d" }) } });
+    const githubWithPartialDismiss = {
+      ...github,
+      listReviews: async () => [
+        {
+          id: 77,
+          body: "<!-- maomao-review-cap-reached -->\ncap",
+          userLogin: "maomao[bot]",
+          verdict: "REQUEST_CHANGES" as const,
+        },
+        {
+          id: 78,
+          body: "<!-- maomao-review-cap-reached -->\ncap",
+          userLogin: "maomao[bot]",
+          verdict: "REQUEST_CHANGES" as const,
+        },
+      ],
+      dismissReview: async (input: { reviewId: number }) => {
+        if (input.reviewId === 78) throw new Error("Resource not accessible by integration");
+      },
+    };
+    const body = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9408, body: "@maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github: githubWithPartialDismiss as unknown as GithubPort,
+      request: { event: "issue_comment", deliveryId: "rr-dismiss-partial", signature: sign(secret, body), rawBody: body },
+    });
+    expect(result.body.reset).toBe(true);
+    expect(comments.at(-1)?.body).toMatch(/Dismissed 1 cap-path REQUEST_CHANGES review\(s\); 1 could not be dismissed/i);
+    expect(comments.at(-1)?.body).not.toMatch(/No standing cap-path REQUEST_CHANGES reviews to dismiss/i);
+  });
+
+  it("says no standing cap-path reviews when the dismiss sweep finds none", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      GITHUB_APP_SLUG: "maomao",
+      REVIEWER_ROLES: "correctness",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const { github, comments } = stackGithub({ pulls: { 42: resolvedStackPull(42, { headSha: "head-d" }) } });
+    const githubWithEmptySweep = {
+      ...github,
+      listReviews: async () => [],
+      dismissReview: async () => {},
+    };
+    const body = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9409, body: "@maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github: githubWithEmptySweep as unknown as GithubPort,
+      request: { event: "issue_comment", deliveryId: "rr-dismiss-none", signature: sign(secret, body), rawBody: body },
+    });
+    expect(result.body.reset).toBe(true);
+    expect(comments.at(-1)?.body).toMatch(/No standing cap-path REQUEST_CHANGES reviews to dismiss/i);
+  });
+
+  it("blames an API error when reset-rounds cannot list reviews", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      GITHUB_APP_SLUG: "maomao",
+      REVIEWER_ROLES: "correctness",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const { github, comments } = stackGithub({ pulls: { 42: resolvedStackPull(42, { headSha: "head-d" }) } });
+    const githubWithListFailure = {
+      ...github,
+      listReviews: async () => {
+        throw new Error("GitHub unavailable");
+      },
+      dismissReview: async () => {},
+    };
+    const body = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9410, body: "@maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github: githubWithListFailure as unknown as GithubPort,
+      request: { event: "issue_comment", deliveryId: "rr-list-fail", signature: sign(secret, body), rawBody: body },
+    });
+    expect(result.body.reset).toBe(true);
+    expect(comments.at(-1)?.body).toMatch(/Could not list or dismiss cap-path REQUEST_CHANGES reviews \(API error\)/i);
+    expect(comments.at(-1)?.body).not.toMatch(/No standing cap-path REQUEST_CHANGES reviews to dismiss/i);
   });
 
   it("reruns a Maomao check-run as a full exact-head review", async () => {

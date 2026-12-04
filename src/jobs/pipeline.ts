@@ -100,6 +100,8 @@ import {
   reviewCapReason,
   reviewRoundCapFor,
   buildCapReviewSection,
+  displayedReviewRoundCount,
+  isBlockingCapReview,
   type ReviewCapPath,
   type ReviewRoundState,
 } from "./review-rounds.js";
@@ -3538,11 +3540,17 @@ async function publishReview(
     (already && decision.event === "REQUEST_CHANGES" && already.verdict != null && already.verdict !== "REQUEST_CHANGES");
   if (already && !escalatesExisting) {
     deps.store.log(job.id, `Review already exists for ${job.head_sha}; skipping publish`);
+    const deliveredEvent =
+      already.verdict === "APPROVE" || already.verdict === "COMMENT" || already.verdict === "REQUEST_CHANGES"
+        ? already.verdict
+        : "COMMENT";
     deps.store.patchJob(job.id, {
-      review_event: "COMMENT",
-      review_event_reason: "existing maomao review found by marker",
+      review_event: deliveredEvent,
+      review_event_reason: capPath
+        ? `existing maomao cap-path ${deliveredEvent} review found by marker`
+        : "existing maomao review found by marker",
     });
-    return { clean, event: decision.event, capPath, posted: { ...already, postedFingerprints: [] } };
+    return { clean, event: deliveredEvent, capPath, posted: { ...already, postedFingerprints: [] } };
   }
   if (already && escalatesExisting) {
     deps.store.log(
@@ -3764,7 +3772,7 @@ async function publishReview(
         "warn",
       );
       publishedCapPath = undefined;
-      if (decision.event === "REQUEST_CHANGES" && forge.dismissReview) {
+      if (isBlockingCapReview({ verdict: decision.event, body }) && forge.dismissReview) {
         try {
           await forge.dismissReview(target, posted.id, "Review-round cap was reset by an operator.");
         } catch (error) {
@@ -3789,8 +3797,7 @@ async function publishReviewCapCheck(
   terminal?: "failed" | "cancelled" | "stale",
 ): Promise<void> {
   if (job.job_type !== "pr_review" || job.pr_number <= 0) return;
-  const displayedCount =
-    round.capReached || round.shas.includes(job.head_sha) ? round.roundCount : round.roundCount + 1;
+  const displayedCount = displayedReviewRoundCount({ round, headSha: job.head_sha, terminal });
   const input = reviewCapCheckInput({
     round: { ...round, roundCount: displayedCount },
     path: capPath,
