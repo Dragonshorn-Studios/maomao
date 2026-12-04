@@ -30,6 +30,8 @@ export interface ReviewRoundState {
   capReached: boolean;
   /** Cycle boundary observed when this state was computed; used to fence cap writes. */
   resetAt: string | null;
+  /** Most recently published head in this cycle (may be excluded from `shas` on a rerun). */
+  latestSha: string | null;
 }
 
 function isCountablePublishedRound(
@@ -112,6 +114,11 @@ export function displayedReviewRoundCount(input: {
   terminal?: "failed" | "cancelled" | "stale";
 }): number {
   if (input.round.shas.includes(input.headSha)) return input.round.roundCount;
+  // A rerun of the latest published head excludes that SHA from `shas` so it
+  // does not take the cap path. The completed round still exists in the cycle.
+  if (input.round.latestSha === input.headSha && !input.round.capReached) {
+    return input.round.roundCount + 1;
+  }
   if (input.terminal) return input.round.roundCount;
   if (input.round.capReached) return input.round.roundCount;
   return input.round.roundCount + 1;
@@ -127,6 +134,7 @@ export function reviewRoundStateFromCount(input: {
   cap: number;
   persistedReached: boolean;
   resetAt?: string | null;
+  latestSha?: string | null;
 }): ReviewRoundState {
   const cap = Math.max(0, input.cap);
   const capEnabled = cap > 0;
@@ -137,6 +145,7 @@ export function reviewRoundStateFromCount(input: {
     capEnabled,
     capReached: capEnabled && (input.persistedReached || input.shas.length >= cap),
     resetAt: input.resetAt ?? null,
+    latestSha: input.latestSha ?? null,
   };
 }
 

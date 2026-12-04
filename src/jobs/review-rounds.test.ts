@@ -132,6 +132,16 @@ describe("displayedReviewRoundCount", () => {
     expect(round.capReached).toBe(true);
     expect(displayedReviewRoundCount({ round, headSha: "d" })).toBe(3);
   });
+
+  it("still counts a completed round when a rerun of that latest head fails", () => {
+    const round = reviewRoundStateFromCount({
+      shas: [],
+      cap: 3,
+      persistedReached: false,
+      latestSha: "aaa",
+    });
+    expect(displayedReviewRoundCount({ round, headSha: "aaa", terminal: "failed" })).toBe(1);
+  });
 });
 
 describe("reviewRoundStateFromCount", () => {

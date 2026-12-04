@@ -1113,7 +1113,7 @@ describe("webhook handling", () => {
       REVIEWER_ROLES: "correctness",
     });
     const store = new JobStore(openDb(":memory:"));
-    const { github, comments } = stackGithub({ pulls: {} });
+    const { github, comments } = stackGithub({ pulls: { 42: resolvedStackPull(42, { headSha: "" }) } });
     const body = JSON.stringify(
       commentPayload({ comment: { ...commentPayload().comment, id: 9406, body: "@maomao reset-rounds" } }),
     );
@@ -1125,8 +1125,35 @@ describe("webhook handling", () => {
     });
     expect(result.body.reset).toBe(true);
     expect(comments.at(-1)?.body).toMatch(/missing pull metadata/i);
+    expect(comments.at(-1)?.body).not.toMatch(/API error/i);
     expect(comments.at(-1)?.body).not.toMatch(/were dismissed/i);
     expect(comments.at(-1)?.body).toMatch(/Could not list or dismiss/i);
+  });
+
+  it("blames an API error when reset-rounds cannot resolve the pull", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      GITHUB_APP_SLUG: "maomao",
+      REVIEWER_ROLES: "correctness",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const { github, comments } = stackGithub({ pulls: {} });
+    const body = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9411, body: "@maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github,
+      request: { event: "issue_comment", deliveryId: "rr-pull-fail", signature: sign(secret, body), rawBody: body },
+    });
+    expect(result.body.reset).toBe(true);
+    expect(comments.at(-1)?.body).toMatch(/API error/i);
+    expect(comments.at(-1)?.body).not.toMatch(/missing pull metadata/i);
+    expect(comments.at(-1)?.body).not.toMatch(/were dismissed/i);
   });
 
   it("does not claim there are no standing cap-path reviews when dismissal fails", async () => {

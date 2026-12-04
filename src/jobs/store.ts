@@ -1333,6 +1333,7 @@ export class JobStore {
       cap,
       persistedReached: Boolean(cycle?.cap_reached_at),
       resetAt: cycle?.reset_at ?? null,
+      latestSha,
     });
   }
 

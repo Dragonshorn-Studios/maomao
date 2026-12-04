@@ -4193,6 +4193,7 @@ describe("review-round cap (issue #261)", () => {
     expect(store.getJob(created.job.id)?.review_event).toBe("REQUEST_CHANGES");
     expect(store.getJob(created.job.id)?.review_event_reason).toMatch(/existing maomao/i);
     expect(checks.filter((check) => check.name === "maomao/review-cap").at(-1)?.conclusion).toBe("failure");
+    expect(checks.filter((check) => check.name === "maomao/review").at(-1)?.conclusion).toBe("failure");
   });
 
   it("records the delivered verdict when skipping a non-cap same-SHA review", async () => {
@@ -4204,7 +4205,11 @@ describe("review-round cap (issue #261)", () => {
       headSha: "skipcomment",
       posted,
       checks,
-      env: { GITHUB_REVIEW_ALLOW_APPROVE: "true", POST_EMPTY_REVIEW: "true" },
+      env: {
+        GITHUB_REVIEW_ALLOW_APPROVE: "true",
+        POST_EMPTY_REVIEW: "true",
+        GITHUB_REVIEW_APPROVE_MAX_SEVERITY: "low",
+      },
     });
     const githubWithExisting = {
       ...github,
@@ -4217,7 +4222,7 @@ describe("review-round cap (issue #261)", () => {
         },
       ],
     };
-    const created = store.enqueue({ ...jobInput("skipcomment"), reviewers: [], reviewMode: "verify" });
+    const created = store.enqueue({ ...jobInput("skipcomment"), reviewers: [] });
     await createPipeline({
       config,
       store,
@@ -4228,6 +4233,8 @@ describe("review-round cap (issue #261)", () => {
     expect(posted).toEqual([]);
     expect(store.getJob(created.job.id)?.review_event).toBe("COMMENT");
     expect(store.getJob(created.job.id)?.review_event).not.toBe("APPROVE");
+    expect(checks.filter((check) => check.name === "maomao/review").at(-1)?.conclusion).toBe("neutral");
+    expect(checks.filter((check) => check.name === "maomao/review").at(-1)?.conclusion).not.toBe("success");
   });
 
   it("records an existing cap-path APPROVE when skipping a matching same-SHA rerun", async () => {
@@ -4259,6 +4266,7 @@ describe("review-round cap (issue #261)", () => {
     }).run(created.job.id);
     expect(posted).toEqual([]);
     expect(store.getJob(created.job.id)?.review_event).toBe("APPROVE");
+    expect(checks.filter((check) => check.name === "maomao/review").at(-1)?.conclusion).toBe("success");
   });
 
   it("dismisses a cap-path review posted after a concurrent reset", async () => {
@@ -4345,6 +4353,37 @@ describe("review-round cap (issue #261)", () => {
     expect(cap.at(-1)?.conclusion).toBe("success");
     expect(cap.at(-1)?.title).toMatch(/not reached/i);
     expect(cap.at(-1)?.summary).toMatch(/Completed 0 of 3/);
+  });
+
+  it("still shows the completed round when a rerun of the latest head fails", async () => {
+    const store = new JobStore(openDb(":memory:"));
+    const first = seedPublishedRound(store, "rerunfailsha");
+    expect(store.retireJobDedupKey(first.id, `rereview:${first.id}`)).toBe(true);
+    const posted: Array<{ event?: string; body: string }> = [];
+    const checks: Array<{ name?: string; conclusion?: string; title?: string; summary?: string }> = [];
+    const { config, github, opencode } = capPipeline({
+      severity: "high",
+      headSha: "rerunfailsha",
+      posted,
+      checks,
+    });
+    const created = store.enqueue({ ...jobInput("rerunfailsha"), reviewers: [] });
+    await createPipeline({
+      config,
+      store,
+      github,
+      checkout: {
+        async prepare() {
+          throw new Error("boom");
+        },
+        async cleanup() {},
+      },
+      opencode,
+    }).run(created.job.id);
+    expect(store.getJob(created.job.id)?.state).toBe("failed");
+    const cap = checks.filter((check) => check.name === "maomao/review-cap");
+    expect(cap.at(-1)?.conclusion).toBe("success");
+    expect(cap.at(-1)?.summary).toMatch(/Completed 1 of 3/);
   });
 
   it("publishes a cancelled review-cap check when a job is aborted after the cap", async () => {

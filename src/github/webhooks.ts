@@ -1240,11 +1240,13 @@ async function handleResetRoundsCommand(
   }
 
   let pull: ResolvedPull | undefined;
+  let pullLookupFailed = false;
   try {
     if (typeof input.github.getPull === "function") {
       pull = await input.github.getPull(installationId, repoOwner, repoName, prNumber);
     }
   } catch {
+    pullLookupFailed = true;
     // Cycle reset still proceeds; GitHub writes below are skipped without a head SHA.
   }
 
@@ -1278,6 +1280,7 @@ async function handleResetRoundsCommand(
           capEnabled: true,
           capReached: false,
           resetAt: null,
+          latestSha: null,
         },
         reset: true,
       })
@@ -1367,17 +1370,21 @@ async function handleResetRoundsCommand(
     );
   } else if (dismissSweepRan) {
     replyLines.push(`No standing cap-path REQUEST_CHANGES reviews to dismiss. ${standingApprove}`);
+  } else if (pullLookupFailed || dismissListFailed) {
+    replyLines.push(`Could not list or dismiss cap-path REQUEST_CHANGES reviews (API error). ${standingApprove}`);
   } else if (!headSha) {
     replyLines.push(
       `Could not list or dismiss cap-path REQUEST_CHANGES reviews (missing pull metadata). ${standingApprove}`,
     );
-  } else if (dismissListFailed) {
-    replyLines.push(`Could not list or dismiss cap-path REQUEST_CHANGES reviews (API error). ${standingApprove}`);
   }
   if (!capEnabled) {
     replyLines.push("`maomao/review-cap` is not published because `GITHUB_REVIEW_ROUND_CAP` is 0.");
   } else if (checkUpdated) {
     replyLines.push("If `maomao/review-cap` was failing, it is now non-failing on this head.");
+  } else if (pullLookupFailed) {
+    replyLines.push(
+      "`maomao/review-cap` could not be republished on this head (API error). Confirm the check on GitHub; the next review will republish it.",
+    );
   } else if (!headSha) {
     replyLines.push(
       "`maomao/review-cap` could not be republished on this head (missing pull metadata). Confirm the check on GitHub; the next review will republish it.",
