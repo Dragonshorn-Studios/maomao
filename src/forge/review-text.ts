@@ -7,7 +7,6 @@ import { diffCommentAnchor } from "../findings/context.js";
 import { findingMarker, fingerprintFinding, parseFindingMarker } from "../findings/identity.js";
 import { reviewMarker } from "../prompts.js";
 import type { ForgeInlineComment, ForgePublishResult, ForgeSummary } from "./types.js";
-import { buildCapReviewSection, type CapFindingLine, type ReviewCapPath } from "../jobs/review-rounds.js";
 
 /**
  * Post a review with inline comments, degrading instead of dying: if the forge
@@ -91,14 +90,8 @@ export function buildReviewBody(input: {
   withheldCount?: number;
   /** The offending path refs — published so a legitimately suppressed finding is investigable. Paths name files; they cannot carry file contents. */
   withheldRefs?: string[];
-  /** Issue #261: terminal review-round cap preamble and remaining-finding list. */
-  cap?: {
-    path: ReviewCapPath;
-    roundCount: number;
-    cap: number;
-    findings: CapFindingLine[];
-    limit?: number;
-  };
+  /** Issue #261: prebuilt cap-path section from the jobs layer. */
+  capSection?: string;
 }): string {
   const marker = reviewMarker(input.headSha);
   const header = [
@@ -107,8 +100,8 @@ export function buildReviewBody(input: {
     "",
   ].join("\n");
   let body = `${header}${input.summary.trim()}\n`;
-  if (input.cap) {
-    body += `\n${buildCapReviewSection(input.cap)}`;
+  if (input.capSection) {
+    body += `\n${input.capSection}`;
   }
   const demoted = input.demoted ?? [];
   if (demoted.length > 0) {

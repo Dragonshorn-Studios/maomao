@@ -1232,6 +1232,24 @@ async function handleResetRoundsCommand(
     });
   }
 
+  let pull: ResolvedPull | undefined;
+  try {
+    if (typeof input.github.getPull === "function") {
+      pull = await input.github.getPull(installationId, repoOwner, repoName, prNumber);
+    }
+  } catch {
+    // Cycle reset still proceeds; GitHub writes below are skipped without a head SHA.
+  }
+
+  const auth = rejectUnauthorized(input.config, {
+    installationId: pull?.installationId || installationId,
+    accountId: pull?.accountId || numericId(payload.installation?.account?.id) || numericId(payload.repository?.owner?.id),
+    repositoryId: pull?.repositoryId || numericId(payload.repository?.id),
+  });
+  if (!auth.ok) {
+    return finish("reset-rounds-unauthorized-target", { ok: true, ignored: true, reason: auth.reason });
+  }
+
   const cycleKey = {
     provider: DEFAULT_FORGE_SCOPE.provider,
     provider_instance: DEFAULT_FORGE_SCOPE.instance,
@@ -1240,16 +1258,8 @@ async function handleResetRoundsCommand(
   };
   input.store.resetReviewCycle(cycleKey, actorLogin);
 
-  let headSha: string | undefined;
-  try {
-    if (typeof input.github.getPull === "function") {
-      const pull = await input.github.getPull(installationId, repoOwner, repoName, prNumber);
-      headSha = pull.headSha;
-    }
-  } catch {
-    // Reset still succeeds; the next review republishes maomao/review-cap on the live head.
-  }
-
+  const headSha = pull?.headSha;
+  let checkUpdated = false;
   if (headSha && input.github.upsertCheckRun) {
     const round = {
       shas: [] as string[],
@@ -1257,31 +1267,65 @@ async function handleResetRoundsCommand(
       cap: input.config.reviewRoundCap,
       capEnabled: input.config.reviewRoundCap > 0,
       capReached: false,
+      resetAt: null as string | null,
     };
     const check = reviewCapCheckInput({ round, reset: true });
     if (check && check.status === "completed") {
+      const externalId = reviewCapExternalId({
+        provider: DEFAULT_FORGE_SCOPE.provider,
+        providerInstance: DEFAULT_FORGE_SCOPE.instance,
+        repoFullName,
+        prNumber,
+        headSha,
+      });
+      const publicationKey = {
+        provider: DEFAULT_FORGE_SCOPE.provider,
+        providerInstance: DEFAULT_FORGE_SCOPE.instance,
+        repoFullName,
+        prNumber,
+        headSha,
+        name: REVIEW_CAP_CHECK_NAME,
+      };
+      const auditJobId = input.store.listPublishedReviewRounds(repoFullName, prNumber).at(-1)?.id;
       try {
-        await input.github.upsertCheckRun({
+        if (auditJobId != null) {
+          input.store.beginCheckPublication({
+            ...publicationKey,
+            externalId,
+            jobId: auditJobId,
+            status: check.status,
+            conclusion: check.conclusion,
+            title: check.title ?? "Review-round cap reset",
+            summary: check.summary ?? "A human reset the review-round cap.",
+          });
+        }
+        const posted = await input.github.upsertCheckRun({
           installationId,
           owner: repoOwner,
           repo: repoName,
           headSha,
           name: REVIEW_CAP_CHECK_NAME,
-          externalId: reviewCapExternalId({
-            provider: DEFAULT_FORGE_SCOPE.provider,
-            providerInstance: DEFAULT_FORGE_SCOPE.instance,
-            repoFullName,
-            prNumber,
-            headSha,
-          }),
+          externalId,
           status: "completed",
           conclusion: check.conclusion,
           title: check.title ?? "Review-round cap reset",
           summary: check.summary ?? "A human reset the review-round cap.",
         });
+        checkUpdated = true;
+        if (auditJobId != null) {
+          input.store.finishCheckPublication(publicationKey, {
+            nativeId: posted.id,
+            ...(posted.url ? { nativeUrl: posted.url } : {}),
+            published: true,
+          });
+        }
       } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (auditJobId != null) {
+          input.store.finishCheckPublication(publicationKey, { error: message.slice(0, 1000) });
+        }
         console.warn(
-          `reset-rounds: could not republish ${REVIEW_CAP_CHECK_NAME} for ${repoFullName}#${prNumber}: ${error instanceof Error ? error.message : String(error)}`,
+          `reset-rounds: could not republish ${REVIEW_CAP_CHECK_NAME} for ${repoFullName}#${prNumber}: ${message}`,
         );
       }
     }
@@ -1317,10 +1361,18 @@ async function handleResetRoundsCommand(
     }
   }
 
-  await reply(
-    "Review-round cap reset. The next Maomao review starts a new cycle; a push without this command does not. If `maomao/review-cap` was failing, it is now non-failing on this head.",
-  );
-  return finish("reset-rounds", { ok: true, reset: true, actor: actorLogin });
+  const replyLines = [
+    "Review-round cap reset. The next Maomao review starts a new cycle; a push without this command does not.",
+  ];
+  if (checkUpdated) {
+    replyLines.push("If `maomao/review-cap` was failing, it is now non-failing on this head.");
+  } else {
+    replyLines.push(
+      "`maomao/review-cap` could not be republished on this head (missing pull metadata, Checks permission, or API error). Confirm the check on GitHub; the next review will republish it.",
+    );
+  }
+  await reply(replyLines.join(" "));
+  return finish("reset-rounds", { ok: true, reset: true, actor: actorLogin, checkUpdated });
 }
 
 const RERUNNABLE_CHECK_NAMES = new Set([

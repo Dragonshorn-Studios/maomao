@@ -97,6 +97,8 @@ import {
   REVIEW_CAP_MARKER,
   resolveReviewCapPath,
   reviewCapReason,
+  reviewRoundCapFor,
+  buildCapReviewSection,
   type ReviewCapPath,
   type ReviewRoundState,
 } from "./review-rounds.js";
@@ -1116,7 +1118,7 @@ async function runJob(
     const target = forgeTargetOf(job);
     const provider = forge.forJob(job);
     throwIfStale(store, jobId, signal);
-    const roundState = store.reviewRoundState(job, config.reviewRoundCap);
+    const roundState = store.reviewRoundState(job, reviewRoundCapFor(job, config.reviewRoundCap));
     const carriedPrior = roundState.capReached ? undefined : await treeEquivalentReview(deps, provider, job);
     if (roundState.capReached) {
       store.log(jobId, `Review-round cap (${roundState.cap}) already reached for this pull request; skipping carry-forward and applying the cap path`);
@@ -1354,7 +1356,12 @@ async function runJob(
       { ...latestBeforeCompletion, state: "completed" },
       terminalCheckInput,
     );
-    await publishReviewCapCheck(reviewCapChecks, latestBeforeCompletion, store.reviewRoundState(latestBeforeCompletion, config.reviewRoundCap), publication.capPath);
+    await publishReviewCapCheck(
+      reviewCapChecks,
+      latestBeforeCompletion,
+      store.reviewRoundState(latestBeforeCompletion, reviewRoundCapFor(latestBeforeCompletion, config.reviewRoundCap)),
+      publication.capPath,
+    );
     if (terminalCheckInput.status === "completed") {
       await trustedHooks.complete(latestBeforeCompletion, terminalCheckInput.conclusion);
     }
@@ -1390,6 +1397,13 @@ async function runJob(
         { ...latest, state: cancelled ? "cancelled" : "stale" },
         reviewCheckInputForState({ ...latest, state: cancelled ? "cancelled" : "stale" }),
       );
+      await publishReviewCapCheck(
+        reviewCapChecks,
+        latest,
+        store.reviewRoundState(latest, reviewRoundCapFor(latest, config.reviewRoundCap)),
+        undefined,
+        cancelled ? "cancelled" : "stale",
+      );
       await trustedHooks.finish(latest, "cancelled", "the review job was cancelled or superseded before the scanner completed");
       if (!store.isStale(jobId)) store.setJobState(jobId, "stale", { finished_at: nowIso() });
       return;
@@ -1408,6 +1422,13 @@ async function runJob(
     await checks.publish(
       { ...latest, state: "failed", failure_reason: message },
       reviewCheckInputForState({ ...latest, state: "failed", failure_reason: message }),
+    );
+    await publishReviewCapCheck(
+      reviewCapChecks,
+      latest,
+      store.reviewRoundState(latest, reviewRoundCapFor(latest, config.reviewRoundCap)),
+      undefined,
+      "failed",
     );
     await trustedHooks.finish(latest, "action_required", `the review job failed before the scanner completed: ${message.slice(0, 500)}`);
     store.setJobState(jobId, "failed", {
@@ -3444,13 +3465,13 @@ async function publishReview(
     carriedVerdict === "COMMENT" ||
     (carriedVerdict === "APPROVE" && deps.config.reviewAllowApprove) ||
     (carriedVerdict === "REQUEST_CHANGES" && deps.config.reviewAllowRequestChanges);
-  const roundState = deps.store.reviewRoundState(job, deps.config.reviewRoundCap);
+  const roundState = deps.store.reviewRoundState(job, reviewRoundCapFor(job, deps.config.reviewRoundCap));
   const capTrustworthy = allReviewersDone && !aggregatorFallback && !withheldCount && !deps.store.isStale(job.id);
   const capPath = roundState.capReached
     ? resolveReviewCapPath({ findings: publishable, trustworthy: capTrustworthy })
     : undefined;
   if (capPath) {
-    deps.store.markReviewCapReached(job);
+    deps.store.markReviewCapReached(job, roundState.resetAt);
     deps.store.log(
       job.id,
       `Review-round cap (${roundState.cap}) reached after ${roundState.roundCount} completed round(s); applying ${capPath} regardless of GITHUB_REVIEW_ALLOW_APPROVE / GITHUB_REVIEW_ALLOW_REQUEST_CHANGES`,
@@ -3605,7 +3626,7 @@ async function publishReview(
     demoted,
     ...(capPath
       ? {
-          cap: {
+          capSection: buildCapReviewSection({
             path: capPath,
             roundCount: roundState.roundCount,
             cap: roundState.cap,
@@ -3616,7 +3637,7 @@ async function publishReview(
               line: finding.line,
             })),
             limit: approvalBodyLimit,
-          },
+          }),
         }
       : {}),
     demotedLimit: approvalBodyOnly ? approvalBodyLimit : undefined,
@@ -3724,12 +3745,16 @@ async function publishReviewCapCheck(
   job: JobRow,
   round: ReviewRoundState,
   capPath: ReviewCapPath | undefined,
+  terminal?: "failed" | "cancelled" | "stale",
 ): Promise<void> {
   if (job.job_type !== "pr_review" || job.pr_number <= 0) return;
-  const displayed = round.shas.includes(job.head_sha)
-    ? round
-    : { ...round, roundCount: round.roundCount + 1, shas: [...round.shas, job.head_sha] };
-  const input = reviewCapCheckInput({ round: displayed, path: capPath });
+  const displayedCount =
+    round.capReached || round.shas.includes(job.head_sha) ? round.roundCount : round.roundCount + 1;
+  const input = reviewCapCheckInput({
+    round: { ...round, roundCount: displayedCount },
+    path: capPath,
+    terminal,
+  });
   if (!input) return;
   await publisher.publish(job, input);
 }

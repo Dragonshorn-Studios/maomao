@@ -45,6 +45,7 @@ export function reviewCapCheckInput(input: {
   round: ReviewRoundState;
   path?: ReviewCapPath;
   reset?: boolean;
+  terminal?: "failed" | "cancelled" | "stale";
 }): ReviewCheckInput | undefined {
   if (!input.round.capEnabled) return undefined;
   if (input.reset) {
@@ -56,7 +57,31 @@ export function reviewCapCheckInput(input: {
         "A human reset the review-round cap. Counting starts over on the next published review. This check is not failing.",
     };
   }
-  if (!input.round.capReached) {
+  if (input.terminal === "cancelled" || input.terminal === "stale") {
+    return {
+      status: "completed",
+      conclusion: "cancelled",
+      title: "Review-round cap check cancelled",
+      summary: "The review job was cancelled or superseded before a cap verdict. This check is not a cap failure.",
+    };
+  }
+  if (input.terminal === "failed") {
+    if (input.round.capReached) {
+      return {
+        status: "completed",
+        conclusion: "failure",
+        title: "Review-round cap reached; a human must decide",
+        summary: `The review job failed after the cap (${input.round.cap}) was already reached. Agents must stop and hand off to a human. Reset with @maomao reset-rounds or /maomao reset-rounds.`,
+      };
+    }
+    return {
+      status: "completed",
+      conclusion: "success",
+      title: "Review-round cap not reached",
+      summary: `The review job failed before the cap. Completed ${input.round.roundCount} of ${input.round.cap} review round(s) in this cycle. This check is not failing.`,
+    };
+  }
+  if (!input.round.capReached || !input.path) {
     return {
       status: "completed",
       conclusion: "success",

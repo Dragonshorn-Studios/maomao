@@ -28,6 +28,8 @@ export interface ReviewRoundState {
   capEnabled: boolean;
   /** True once this cycle has already used `cap` published rounds (or was persisted). */
   capReached: boolean;
+  /** Cycle boundary observed when this state was computed; used to fence cap writes. */
+  resetAt: string | null;
 }
 
 /**
@@ -37,12 +39,13 @@ export interface ReviewRoundState {
  */
 export function countDistinctPublishedShas(
   rounds: PublishedReviewRound[],
-  opts: { excludeJobId?: number; since?: string | null } = {},
+  opts: { excludeJobId?: number; excludeHeadSha?: string; since?: string | null } = {},
 ): { shas: string[]; count: number } {
   const seen = new Set<string>();
   const since = opts.since ?? null;
   for (const round of rounds) {
     if (opts.excludeJobId != null && round.id === opts.excludeJobId) continue;
+    if (opts.excludeHeadSha && round.headSha === opts.excludeHeadSha) continue;
     if (!round.githubReviewId) continue;
     if (round.state !== "completed" && round.state !== "stale") continue;
     if (since && (round.finishedAt ?? "") < since) continue;
@@ -52,10 +55,16 @@ export function countDistinctPublishedShas(
   return { shas, count: shas.length };
 }
 
+/** Cap is GitHub-only until other forges have a reset-rounds command. */
+export function reviewRoundCapFor(job: { provider: string }, cap: number): number {
+  return job.provider === "github" ? cap : 0;
+}
+
 export function reviewRoundStateFromCount(input: {
   shas: string[];
   cap: number;
   persistedReached: boolean;
+  resetAt?: string | null;
 }): ReviewRoundState {
   const cap = Math.max(0, input.cap);
   const capEnabled = cap > 0;
@@ -65,6 +74,7 @@ export function reviewRoundStateFromCount(input: {
     cap,
     capEnabled,
     capReached: capEnabled && (input.persistedReached || input.shas.length >= cap),
+    resetAt: input.resetAt ?? null,
   };
 }
 

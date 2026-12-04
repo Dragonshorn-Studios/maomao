@@ -1311,7 +1311,7 @@ export class JobStore {
   }
 
   reviewRoundState(
-    job: Pick<JobRow, "provider" | "provider_instance" | "repo_full_name" | "pr_number" | "id">,
+    job: Pick<JobRow, "provider" | "provider_instance" | "repo_full_name" | "pr_number" | "id" | "head_sha">,
     cap: number,
   ): ReviewRoundState {
     const scope = { provider: job.provider, instance: job.provider_instance };
@@ -1319,6 +1319,8 @@ export class JobStore {
     const rounds = this.listPublishedReviewRounds(job.repo_full_name, job.pr_number, scope);
     const counted = countDistinctPublishedShas(rounds, {
       excludeJobId: job.id,
+      // A same-SHA rerun is not a new round; only a later distinct head goes terminal.
+      excludeHeadSha: job.head_sha,
       // A human reset stamps reset_at; a later push must not start a new cycle.
       since: cycle?.reset_at ?? null,
     });
@@ -1326,22 +1328,33 @@ export class JobStore {
       shas: counted.shas,
       cap,
       persistedReached: Boolean(cycle?.cap_reached_at),
+      resetAt: cycle?.reset_at ?? null,
     });
   }
 
   markReviewCapReached(
     job: Pick<JobRow, "provider" | "provider_instance" | "repo_full_name" | "pr_number">,
+    expectedResetAt: string | null = null,
   ): void {
     const now = nowIso();
     this.db
       .prepare(
         `INSERT INTO pr_review_cycles (
-           provider, provider_instance, repo_full_name, pr_number, cycle_started_at, cap_reached_at
-         ) VALUES (?, ?, ?, ?, ?, ?)
+           provider, provider_instance, repo_full_name, pr_number, cycle_started_at, cap_reached_at, reset_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(provider, provider_instance, repo_full_name, pr_number) DO UPDATE SET
-           cap_reached_at = COALESCE(pr_review_cycles.cap_reached_at, excluded.cap_reached_at)`,
+           cap_reached_at = COALESCE(pr_review_cycles.cap_reached_at, excluded.cap_reached_at)
+         WHERE ifnull(pr_review_cycles.reset_at, '') = ifnull(excluded.reset_at, '')`,
       )
-      .run(job.provider, job.provider_instance, job.repo_full_name, job.pr_number, now, now);
+      .run(
+        job.provider,
+        job.provider_instance,
+        job.repo_full_name,
+        job.pr_number,
+        now,
+        now,
+        expectedResetAt,
+      );
   }
 
   resetReviewCycle(

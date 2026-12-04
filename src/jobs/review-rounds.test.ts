@@ -8,6 +8,7 @@ import {
   onlyLowOrInfoFindings,
   REVIEW_CAP_MARKER,
   resolveReviewCapPath,
+  reviewRoundCapFor,
   reviewRoundStateFromCount,
   type PublishedReviewRound,
 } from "./review-rounds.js";
@@ -54,6 +55,7 @@ describe("countDistinctPublishedShas", () => {
     ];
     expect(countDistinctPublishedShas(rounds).count).toBe(2);
     expect(countDistinctPublishedShas(rounds, { excludeJobId: 3 }).shas).toEqual(["aaa", "bbb"]);
+    expect(countDistinctPublishedShas(rounds, { excludeHeadSha: "bbb" }).shas).toEqual(["aaa"]);
   });
 
   it("ignores failed, cancelled, and unpublished jobs", () => {
@@ -91,6 +93,14 @@ describe("reviewRoundStateFromCount", () => {
     const disabled = reviewRoundStateFromCount({ shas: ["a", "b", "c", "d"], cap: 0, persistedReached: true });
     expect(disabled.capEnabled).toBe(false);
     expect(disabled.capReached).toBe(false);
+  });
+});
+
+describe("reviewRoundCapFor", () => {
+  it("applies the cap on GitHub and disables it on other forges", () => {
+    expect(reviewRoundCapFor({ provider: "github" }, 3)).toBe(3);
+    expect(reviewRoundCapFor({ provider: "gitlab" }, 3)).toBe(0);
+    expect(reviewRoundCapFor({ provider: "forgejo" }, 3)).toBe(0);
   });
 });
 
@@ -135,6 +145,8 @@ describe("mentionsResetRoundsCommand", () => {
   it("recognizes @mention and /maomao reset-rounds", () => {
     expect(mentionsResetRoundsCommand("@maomao reset-rounds", "maomao")).toBe(true);
     expect(mentionsResetRoundsCommand("/maomao reset-rounds please", "maomao")).toBe(true);
+    expect(mentionsResetRoundsCommand("/maomao reset-rounds", "mergehenna")).toBe(true);
+    expect(mentionsResetRoundsCommand("@maomao reset-rounds", "mergehenna")).toBe(false);
     expect(mentionsResetRoundsCommand("@mergehenna reset-rounds", ["mergehenna", "maomao"])).toBe(true);
     expect(mentionsResetRoundsCommand("@maomao review", "maomao")).toBe(false);
     expect(mentionsResetRoundsCommand("reset-rounds", "maomao")).toBe(false);
@@ -237,5 +249,60 @@ describe("JobStore review-round cycle", () => {
     store.resetReviewCycle(fifth, "alice");
     expect(store.reviewRoundState(fifth, 3).capReached).toBe(false);
     expect(store.reviewRoundState(fifth, 3).roundCount).toBe(0);
+  });
+
+  it("does not treat a same-SHA rerun of the cap-th round as reaching the cap", () => {
+    const store = new JobStore(openDb(":memory:"));
+    enqueuePublished(store, "sha1");
+    enqueuePublished(store, "sha2");
+    const third = enqueuePublished(store, "sha3");
+    expect(store.retireJobDedupKey(third.id, `rereview:${third.id}`)).toBe(true);
+    const rerun = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 1,
+      prNumber: 12,
+      prTitle: "Change",
+      prBody: "",
+      prHtmlUrl: "",
+      prAuthor: "dev",
+      baseSha: "base",
+      headSha: "sha3",
+      baseRef: "main",
+      headRef: "feat",
+      reviewers: [],
+    }).job;
+    const state = store.reviewRoundState(rerun, 3);
+    expect(rerun.id).not.toBe(third.id);
+    expect(state.shas.sort()).toEqual(["sha1", "sha2"]);
+    expect(state.capReached).toBe(false);
+  });
+
+  it("does not re-arm cap_reached_at after a reset when the write still has a stale reset token", () => {
+    const store = new JobStore(openDb(":memory:"));
+    enqueuePublished(store, "sha1");
+    enqueuePublished(store, "sha2");
+    enqueuePublished(store, "sha3");
+    const fourth = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 1,
+      prNumber: 12,
+      prTitle: "Change",
+      prBody: "",
+      prHtmlUrl: "",
+      prAuthor: "dev",
+      baseSha: "base",
+      headSha: "sha4",
+      baseRef: "main",
+      headRef: "feat",
+      reviewers: [],
+    }).job;
+    store.markReviewCapReached(fourth);
+    store.resetReviewCycle(fourth, "alice");
+    store.markReviewCapReached(fourth, null);
+    expect(store.getReviewCycle("acme/widgets", 12)?.cap_reached_at).toBeNull();
   });
 });

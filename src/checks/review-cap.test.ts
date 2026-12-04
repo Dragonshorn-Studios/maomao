@@ -103,6 +103,22 @@ describe("reviewCapCheckInput", () => {
     expect(input).toMatchObject({ status: "completed", conclusion: "failure" });
     expect(input?.title).toMatch(/human must decide/i);
   });
+
+  it("does not claim leftover low/info when the cap count is full but no cap path was taken", () => {
+    const input = reviewCapCheckInput({
+      round: reviewRoundStateFromCount({ shas: ["a", "b", "c"], cap: 3, persistedReached: false }),
+    });
+    expect(input).toMatchObject({ status: "completed", conclusion: "success" });
+    expect(input?.title).toMatch(/not reached/i);
+  });
+
+  it("publishes cancelled or fail-closed conclusions on non-success terminals", () => {
+    const pre = reviewRoundStateFromCount({ shas: ["a"], cap: 3, persistedReached: false });
+    expect(reviewCapCheckInput({ round: pre, terminal: "cancelled" })?.conclusion).toBe("cancelled");
+    expect(reviewCapCheckInput({ round: pre, terminal: "failed" })?.conclusion).toBe("success");
+    const at = reviewRoundStateFromCount({ shas: ["a", "b", "c"], cap: 3, persistedReached: true });
+    expect(reviewCapCheckInput({ round: at, terminal: "failed" })?.conclusion).toBe("failure");
+  });
 });
 
 describe("ReviewCheckPublisher for maomao/review-cap", () => {

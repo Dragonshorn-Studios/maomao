@@ -892,6 +892,7 @@ describe("webhook handling", () => {
     });
     expect(result.body.reset).toBe(true);
     expect(store.reviewRoundState(queued, 3).capReached).toBe(false);
+    expect(checks.at(-1)?.name).toBe("maomao/review-cap");
     expect(checks.at(-1)?.conclusion).toBe("success");
     expect(dismissed).toEqual([77]);
     expect(comments.at(-1)?.body).toMatch(/reset/i);
@@ -926,6 +927,31 @@ describe("webhook handling", () => {
     });
     expect(result.body.ignored).toBe(true);
     expect(String(result.body.reason)).toMatch(/not authorized/i);
+  });
+
+  it("refuses @maomao reset-rounds for an unauthorized target", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      REVIEWER_ROLES: "correctness",
+      ALLOWED_GITHUB_ACCOUNT_IDS: "9999",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const { github } = stackGithub({ pulls: { 42: resolvedStackPull(42) } });
+    const body = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9402, body: "@maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github,
+      request: { event: "issue_comment", deliveryId: "rr-unauth-target", signature: sign(secret, body), rawBody: body },
+    });
+    expect(result.body.ignored).toBe(true);
+    expect(String(result.body.reason)).toMatch(/unauthorized account/i);
+    expect(store.getReviewCycle("acme/widgets", 42)?.reset_at).toBeUndefined();
   });
 
   it("reruns a Maomao check-run as a full exact-head review", async () => {
