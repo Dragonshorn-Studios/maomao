@@ -6,6 +6,7 @@ import type { ForgeCheckConclusion, ForgeCheckStatus, ForgeScope, WebhookDeliver
 import { IGNORED_RESULT_PREFIX, normalizeScope } from "../forge/types.js";
 import {
   countDistinctPublishedShas,
+  latestPublishedHeadSha,
   reviewRoundStateFromCount,
   type ReviewRoundState,
 } from "./review-rounds.js";
@@ -1317,12 +1318,15 @@ export class JobStore {
     const scope = { provider: job.provider, instance: job.provider_instance };
     const cycle = this.getReviewCycle(job.repo_full_name, job.pr_number, scope);
     const rounds = this.listPublishedReviewRounds(job.repo_full_name, job.pr_number, scope);
+    const since = cycle?.reset_at ?? null;
+    const latestSha = latestPublishedHeadSha(rounds, { excludeJobId: job.id, since });
     const counted = countDistinctPublishedShas(rounds, {
       excludeJobId: job.id,
-      // A same-SHA rerun is not a new round; only a later distinct head goes terminal.
-      excludeHeadSha: job.head_sha,
+      // Exclude the current SHA only when this job is a rerun of the latest
+      // published head. Recycling an older SHA after N rounds must count.
+      excludeHeadSha: latestSha === job.head_sha ? job.head_sha : undefined,
       // A human reset stamps reset_at; a later push must not start a new cycle.
-      since: cycle?.reset_at ?? null,
+      since,
     });
     return reviewRoundStateFromCount({
       shas: counted.shas,

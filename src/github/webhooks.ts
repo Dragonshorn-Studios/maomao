@@ -31,7 +31,7 @@ import {
   mentionsResetRoundsCommand,
   mentionsReviewCommand,
 } from "../routing/escalation.js";
-import { REVIEW_CAP_MARKER } from "../jobs/review-rounds.js";
+import { isBlockingCapReview } from "../jobs/review-rounds.js";
 import {
   REVIEW_CAP_CHECK_LABEL,
   REVIEW_CAP_CHECK_NAME,
@@ -1267,6 +1267,7 @@ async function handleResetRoundsCommand(
 
   const headSha = pull?.headSha;
   const capEnabled = input.config.reviewRoundCap > 0;
+  const jobAtHead = headSha ? input.store.reviewJobForComparison(repoFullName, prNumber, headSha) : undefined;
   let checkUpdated = false;
   const check = capEnabled
     ? reviewCapCheckInput({
@@ -1282,11 +1283,10 @@ async function handleResetRoundsCommand(
       })
     : undefined;
   if (headSha && check) {
-    const jobAtHead = input.store.reviewJobForComparison(repoFullName, prNumber, headSha);
-    const fallbackRound = input.store.listPublishedReviewRounds(repoFullName, prNumber).at(-1);
-    const fallbackJob = fallbackRound ? input.store.getJob(fallbackRound.id) : undefined;
-    const auditJob = jobAtHead ?? (fallbackJob ? { ...fallbackJob, head_sha: headSha } : undefined);
-    if (auditJob) {
+    // Only pair the audit row with a job that actually lives at this head —
+    // synthesizing `{ ...oldJob, head_sha: liveHead }` would stamp the new
+    // SHA onto an old job id / Details URL.
+    if (jobAtHead) {
       const publisher = new ReviewCheckPublisher(
         {
           store: input.store,
@@ -1300,13 +1300,13 @@ async function handleResetRoundsCommand(
           externalPrefix: REVIEW_CAP_EXTERNAL_PREFIX,
         },
       );
-      await publisher.publish(auditJob, check);
+      await publisher.publish(jobAtHead, check);
       const published = input.store.getCheckPublication({
-        provider: auditJob.provider,
-        providerInstance: auditJob.provider_instance,
+        provider: jobAtHead.provider,
+        providerInstance: jobAtHead.provider_instance,
         repoFullName,
         prNumber,
-        headSha: auditJob.head_sha,
+        headSha: jobAtHead.head_sha,
         name: REVIEW_CAP_CHECK_NAME,
       });
       checkUpdated = Boolean(published?.published_at);
@@ -1317,9 +1317,7 @@ async function handleResetRoundsCommand(
     try {
       const reviews = await input.github.listReviews(installationId, repoOwner, repoName, prNumber);
       for (const review of reviews) {
-        if (review.dismissed) continue;
-        if (review.verdict !== "REQUEST_CHANGES") continue;
-        if (!(review.body ?? "").includes(REVIEW_CAP_MARKER)) continue;
+        if (!isBlockingCapReview(review)) continue;
         if (!isMaomaoLogin(review.userLogin, input.config.github.appSlug)) continue;
         try {
           await input.github.dismissReview({
@@ -1345,14 +1343,23 @@ async function handleResetRoundsCommand(
 
   const replyLines = [
     "Review-round cap reset. The next Maomao review starts a new cycle; a push without this command does not.",
+    "Cap-path REQUEST_CHANGES reviews from Maomao were dismissed; standing cap-path APPROVE reviews are not withdrawn.",
   ];
   if (!capEnabled) {
     replyLines.push("`maomao/review-cap` is not published because `GITHUB_REVIEW_ROUND_CAP` is 0.");
   } else if (checkUpdated) {
     replyLines.push("If `maomao/review-cap` was failing, it is now non-failing on this head.");
+  } else if (!headSha) {
+    replyLines.push(
+      "`maomao/review-cap` could not be republished on this head (missing pull metadata). Confirm the check on GitHub; the next review will republish it.",
+    );
+  } else if (!jobAtHead) {
+    replyLines.push(
+      "`maomao/review-cap` was not republished because no review job exists at this head yet; the next review will publish it as not-reached.",
+    );
   } else {
     replyLines.push(
-      "`maomao/review-cap` could not be republished on this head (missing pull metadata, Checks permission, or API error). Confirm the check on GitHub; the next review will republish it.",
+      "`maomao/review-cap` could not be republished on this head (Checks permission or API error). Confirm the check on GitHub; the next review will republish it.",
     );
   }
   await reply(replyLines.join(" "));

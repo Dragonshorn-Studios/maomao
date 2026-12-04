@@ -116,6 +116,7 @@ describe("reviewCapCheckInput", () => {
     const pre = reviewRoundStateFromCount({ shas: ["a"], cap: 3, persistedReached: false });
     expect(reviewCapCheckInput({ round: pre, terminal: "cancelled" })?.conclusion).toBe("cancelled");
     expect(reviewCapCheckInput({ round: pre, terminal: "failed" })?.conclusion).toBe("success");
+    expect(reviewCapCheckInput({ round: pre, terminal: "failed" })?.summary).toMatch(/Completed 1 of 3/);
     const at = reviewRoundStateFromCount({ shas: ["a", "b", "c"], cap: 3, persistedReached: true });
     expect(reviewCapCheckInput({ round: at, terminal: "failed" })?.conclusion).toBe("failure");
   });

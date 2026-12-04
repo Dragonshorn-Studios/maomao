@@ -5,6 +5,9 @@ import { mentionsResetRoundsCommand } from "../routing/escalation.js";
 import {
   buildCapReviewSection,
   countDistinctPublishedShas,
+  displayedReviewRoundCount,
+  isBlockingCapReview,
+  latestPublishedHeadSha,
   onlyLowOrInfoFindings,
   remainingFindingsForCap,
   REVIEW_CAP_MARKER,
@@ -82,6 +85,33 @@ describe("countDistinctPublishedShas", () => {
       round({ id: 3, headSha: "ccc", finishedAt: "2026-01-03T00:00:00Z" }),
     ];
     expect(countDistinctPublishedShas(rounds, { since: "2026-01-02T12:00:00Z" }).shas).toEqual(["ccc"]);
+  });
+
+  it("identifies the latest published head so only that SHA is treated as a rerun", () => {
+    const rounds = [
+      round({ id: 1, headSha: "aaa", finishedAt: "2026-01-01T00:00:01Z" }),
+      round({ id: 2, headSha: "bbb", finishedAt: "2026-01-01T00:00:02Z" }),
+      round({ id: 3, headSha: "ccc", finishedAt: "2026-01-01T00:00:03Z" }),
+    ];
+    expect(latestPublishedHeadSha(rounds)).toBe("ccc");
+    expect(latestPublishedHeadSha(rounds, { excludeJobId: 3 })).toBe("bbb");
+  });
+});
+
+describe("isBlockingCapReview", () => {
+  it("matches only standing cap-path REQUEST_CHANGES reviews", () => {
+    expect(isBlockingCapReview({ verdict: "REQUEST_CHANGES", body: `${REVIEW_CAP_MARKER}\ncap` })).toBe(true);
+    expect(isBlockingCapReview({ verdict: "APPROVE", body: `${REVIEW_CAP_MARKER}\ncap` })).toBe(false);
+    expect(isBlockingCapReview({ verdict: "REQUEST_CHANGES", body: "no marker" })).toBe(false);
+    expect(isBlockingCapReview({ dismissed: true, verdict: "REQUEST_CHANGES", body: REVIEW_CAP_MARKER })).toBe(false);
+  });
+});
+
+describe("displayedReviewRoundCount", () => {
+  it("does not count a failed job as a completed round", () => {
+    const round = reviewRoundStateFromCount({ shas: [], cap: 3, persistedReached: false });
+    expect(displayedReviewRoundCount({ round, headSha: "failed", terminal: "failed" })).toBe(0);
+    expect(displayedReviewRoundCount({ round: { ...round, shas: ["a"], roundCount: 1 }, headSha: "next" })).toBe(2);
   });
 });
 
@@ -296,6 +326,34 @@ describe("JobStore review-round cycle", () => {
     expect(rerun.id).not.toBe(third.id);
     expect(state.shas.sort()).toEqual(["sha1", "sha2"]);
     expect(state.capReached).toBe(false);
+  });
+
+  it("treats force-pushing an older already-reviewed SHA after N rounds as cap-reached", () => {
+    const store = new JobStore(openDb(":memory:"));
+    const first = enqueuePublished(store, "sha1");
+    enqueuePublished(store, "sha2");
+    enqueuePublished(store, "sha3");
+    expect(store.retireJobDedupKey(first.id, `rereview:${first.id}`)).toBe(true);
+    const recycled = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 1,
+      prNumber: 12,
+      prTitle: "Change",
+      prBody: "",
+      prHtmlUrl: "",
+      prAuthor: "dev",
+      baseSha: "base",
+      headSha: "sha1",
+      baseRef: "main",
+      headRef: "feat",
+      reviewers: [],
+    }).job;
+    expect(recycled.id).not.toBe(first.id);
+    const state = store.reviewRoundState(recycled, 3);
+    expect(state.shas.sort()).toEqual(["sha1", "sha2", "sha3"]);
+    expect(state.capReached).toBe(true);
   });
 
   it("does not re-arm cap_reached_at after a reset when the write still has a stale reset token", () => {
