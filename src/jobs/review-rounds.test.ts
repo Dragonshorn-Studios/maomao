@@ -1,0 +1,241 @@
+import { describe, expect, it } from "vitest";
+import { openDb } from "../db.js";
+import { JobStore } from "./store.js";
+import {
+  buildCapReviewSection,
+  countDistinctPublishedShas,
+  mentionsResetRoundsCommand,
+  onlyLowOrInfoFindings,
+  REVIEW_CAP_MARKER,
+  resolveReviewCapPath,
+  reviewRoundStateFromCount,
+  type PublishedReviewRound,
+} from "./review-rounds.js";
+
+function round(overrides: Partial<PublishedReviewRound> & { id: number; headSha: string }): PublishedReviewRound {
+  return {
+    state: "completed",
+    githubReviewId: `rev-${overrides.id}`,
+    finishedAt: `2026-01-01T00:00:0${overrides.id}Z`,
+    ...overrides,
+  };
+}
+
+function enqueuePublished(store: JobStore, headSha: string, opts: { prNumber?: number; reviewId?: string | null; state?: "completed" | "failed" | "cancelled" | "stale" } = {}) {
+  const created = store.enqueue({
+    repoFullName: "acme/widgets",
+    repoOwner: "acme",
+    repoName: "widgets",
+    installationId: 1,
+    prNumber: opts.prNumber ?? 12,
+    prTitle: "Change",
+    prBody: "",
+    prHtmlUrl: "",
+    prAuthor: "dev",
+    baseSha: "base",
+    headSha,
+    baseRef: "main",
+    headRef: "feat",
+    reviewers: [],
+  });
+  if (opts.reviewId !== null) {
+    store.patchJob(created.job.id, { github_review_id: opts.reviewId ?? `rev-${headSha}`, github_review_url: "https://r" });
+  }
+  store.setJobState(created.job.id, opts.state ?? "completed");
+  return created.job;
+}
+
+describe("countDistinctPublishedShas", () => {
+  it("increments on a new SHA and not on a same-SHA rerun", () => {
+    const rounds = [
+      round({ id: 1, headSha: "aaa" }),
+      round({ id: 2, headSha: "bbb" }),
+      round({ id: 3, headSha: "bbb" }),
+    ];
+    expect(countDistinctPublishedShas(rounds).count).toBe(2);
+    expect(countDistinctPublishedShas(rounds, { excludeJobId: 3 }).shas).toEqual(["aaa", "bbb"]);
+  });
+
+  it("ignores failed, cancelled, and unpublished jobs", () => {
+    const rounds = [
+      round({ id: 1, headSha: "aaa" }),
+      round({ id: 2, headSha: "bbb", state: "failed" }),
+      round({ id: 3, headSha: "ccc", state: "cancelled" }),
+      round({ id: 4, headSha: "ddd", githubReviewId: null }),
+      round({ id: 5, headSha: "eee", state: "stale" }),
+    ];
+    expect(countDistinctPublishedShas(rounds).shas.sort()).toEqual(["aaa", "eee"]);
+  });
+
+  it("isolates per-list input (callers scope by PR)", () => {
+    expect(countDistinctPublishedShas([round({ id: 1, headSha: "aaa" })]).count).toBe(1);
+    expect(countDistinctPublishedShas([round({ id: 2, headSha: "zzz" })]).count).toBe(1);
+  });
+
+  it("does not count rounds finished before a human reset", () => {
+    const rounds = [
+      round({ id: 1, headSha: "aaa", finishedAt: "2026-01-01T00:00:00Z" }),
+      round({ id: 2, headSha: "bbb", finishedAt: "2026-01-02T00:00:00Z" }),
+      round({ id: 3, headSha: "ccc", finishedAt: "2026-01-03T00:00:00Z" }),
+    ];
+    expect(countDistinctPublishedShas(rounds, { since: "2026-01-02T12:00:00Z" }).shas).toEqual(["ccc"]);
+  });
+});
+
+describe("reviewRoundStateFromCount", () => {
+  it("reaches the cap after the configured number of distinct SHAs", () => {
+    const pre = reviewRoundStateFromCount({ shas: ["a", "b"], cap: 3, persistedReached: false });
+    expect(pre.capReached).toBe(false);
+    const at = reviewRoundStateFromCount({ shas: ["a", "b", "c"], cap: 3, persistedReached: false });
+    expect(at.capReached).toBe(true);
+    const disabled = reviewRoundStateFromCount({ shas: ["a", "b", "c", "d"], cap: 0, persistedReached: true });
+    expect(disabled.capEnabled).toBe(false);
+    expect(disabled.capReached).toBe(false);
+  });
+});
+
+describe("cap path selection", () => {
+  it("approves when only low/info findings remain", () => {
+    expect(onlyLowOrInfoFindings([{ severity: "low" }, { severity: "info" }])).toBe(true);
+    expect(resolveReviewCapPath({ findings: [{ severity: "low" }], trustworthy: true })).toBe("approve");
+    expect(resolveReviewCapPath({ findings: [], trustworthy: true })).toBe("approve");
+  });
+
+  it("requests changes when higher-severity findings remain or the run is untrustworthy", () => {
+    expect(onlyLowOrInfoFindings([{ severity: "medium" }])).toBe(false);
+    expect(resolveReviewCapPath({ findings: [{ severity: "high" }], trustworthy: true })).toBe("request_changes");
+    expect(resolveReviewCapPath({ findings: [{ severity: "low" }], trustworthy: false })).toBe("request_changes");
+  });
+
+  it("lists remaining findings without bodies and includes the stable marker", () => {
+    const approve = buildCapReviewSection({
+      path: "approve",
+      roundCount: 3,
+      cap: 3,
+      findings: [{ severity: "low", summary: "nit", file: "a.ts", line: 4 }],
+    });
+    expect(approve).toContain(REVIEW_CAP_MARKER);
+    expect(approve).toContain("follow-up tickets");
+    expect(approve).toContain("**low**: nit — `a.ts:4`");
+    expect(approve).not.toContain("ghp_");
+
+    const request = buildCapReviewSection({
+      path: "request_changes",
+      roundCount: 3,
+      cap: 3,
+      findings: [{ severity: "blocker", summary: "auth bypass", file: "auth.ts", line: 9 }],
+    });
+    expect(request).toContain(REVIEW_CAP_MARKER);
+    expect(request).toContain("human must decide");
+    expect(request).toContain("**blocker**: auth bypass");
+  });
+});
+
+describe("mentionsResetRoundsCommand", () => {
+  it("recognizes @mention and /maomao reset-rounds", () => {
+    expect(mentionsResetRoundsCommand("@maomao reset-rounds", "maomao")).toBe(true);
+    expect(mentionsResetRoundsCommand("/maomao reset-rounds please", "maomao")).toBe(true);
+    expect(mentionsResetRoundsCommand("@mergehenna reset-rounds", ["mergehenna", "maomao"])).toBe(true);
+    expect(mentionsResetRoundsCommand("@maomao review", "maomao")).toBe(false);
+    expect(mentionsResetRoundsCommand("reset-rounds", "maomao")).toBe(false);
+  });
+});
+
+describe("JobStore review-round cycle", () => {
+  it("counts new SHAs, ignores reruns and incomplete jobs, and isolates PRs", () => {
+    const store = new JobStore(openDb(":memory:"));
+    const first = enqueuePublished(store, "sha1");
+    enqueuePublished(store, "sha2");
+    const rerunSlot = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 1,
+      prNumber: 12,
+      prTitle: "Change",
+      prBody: "",
+      prHtmlUrl: "",
+      prAuthor: "dev",
+      baseSha: "base",
+      headSha: "sha2",
+      baseRef: "main",
+      headRef: "feat",
+      reviewers: [],
+    });
+    expect(rerunSlot.created).toBe(false);
+
+    const failed = enqueuePublished(store, "failedsha", { state: "failed", reviewId: null });
+    expect(store.getJob(failed.id)?.state).toBe("failed");
+    enqueuePublished(store, "unpublished", { reviewId: null });
+    enqueuePublished(store, "other-pr", { prNumber: 99 });
+
+    const current = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 1,
+      prNumber: 12,
+      prTitle: "Change",
+      prBody: "",
+      prHtmlUrl: "",
+      prAuthor: "dev",
+      baseSha: "base",
+      headSha: "sha3",
+      baseRef: "main",
+      headRef: "feat",
+      reviewers: [],
+    }).job;
+    const state = store.reviewRoundState(current, 3);
+    expect(state.shas.sort()).toEqual(["sha1", "sha2"]);
+    expect(state.capReached).toBe(false);
+    expect(store.getJob(failed.id)?.github_review_id).toBeNull();
+    expect(store.getJob(first.id)?.github_review_id).toBeTruthy();
+  });
+
+  it("does not reset on a later push; a human reset starts a new cycle", () => {
+    const store = new JobStore(openDb(":memory:"));
+    enqueuePublished(store, "sha1");
+    enqueuePublished(store, "sha2");
+    enqueuePublished(store, "sha3");
+    const fourth = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 1,
+      prNumber: 12,
+      prTitle: "Change",
+      prBody: "",
+      prHtmlUrl: "",
+      prAuthor: "dev",
+      baseSha: "base",
+      headSha: "sha4",
+      baseRef: "main",
+      headRef: "feat",
+      reviewers: [],
+    }).job;
+    expect(store.reviewRoundState(fourth, 3).capReached).toBe(true);
+    store.markReviewCapReached(fourth);
+
+    const fifth = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 1,
+      prNumber: 12,
+      prTitle: "Change",
+      prBody: "",
+      prHtmlUrl: "",
+      prAuthor: "dev",
+      baseSha: "base",
+      headSha: "sha5",
+      baseRef: "main",
+      headRef: "feat",
+      reviewers: [],
+    }).job;
+    expect(store.reviewRoundState(fifth, 3).capReached).toBe(true);
+
+    store.resetReviewCycle(fifth, "alice");
+    expect(store.reviewRoundState(fifth, 3).capReached).toBe(false);
+    expect(store.reviewRoundState(fifth, 3).roundCount).toBe(0);
+  });
+});

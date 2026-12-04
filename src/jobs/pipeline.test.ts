@@ -3878,6 +3878,180 @@ describe("review verdict events", () => {
   });
 });
 
+describe("review-round cap (issue #261)", () => {
+  function seedPublishedRound(store: JobStore, headSha: string) {
+    const created = store.enqueue({ ...jobInput(headSha), reviewers: [] });
+    store.patchJob(created.job.id, {
+      github_review_id: `rev-${headSha}`,
+      github_review_url: "https://example.test/r",
+      review_event: "COMMENT",
+      review_event_reason: "seed",
+    });
+    store.setJobState(created.job.id, "completed");
+    return created.job;
+  }
+
+  function capPipeline(opts: {
+    severity: "low" | "high";
+    headSha: string;
+    posted: Array<{ event?: string; body: string }>;
+    checks: Array<{ name?: string; conclusion?: string; title?: string }>;
+  }) {
+    const config = loadConfig({
+      REVIEWER_ROLES: "correctness",
+      OPENCODE_REVIEWER_MODEL: "test/model",
+      POST_EMPTY_REVIEW: "true",
+      GITHUB_APP_ID: "1",
+      GITHUB_WEBHOOK_SECRET: "s",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      GITHUB_APP_SLUG: "maomao",
+    });
+    const github = {
+      ...githubPort({
+        getPullDiff: async () => "diff --git a/example.ts b/example.ts\n",
+        listReviews: async () => [],
+        createCommentReview: async (input) => {
+          opts.posted.push({ event: input.event, body: input.body });
+          return { id: "cap-review", url: "https://example.test/reviews/cap" };
+        },
+        upsertCheckRun: async (input) => {
+          opts.checks.push({ name: input.name, conclusion: input.conclusion, title: input.title });
+          return { id: "check", url: "https://example.test/checks/1" };
+        },
+      }),
+      getPull: async () => ({
+        installationId: 9,
+        accountId: 1001,
+        repositoryId: 2002,
+        repoOwner: "acme",
+        repoName: "widgets",
+        repoFullName: "acme/widgets",
+        prNumber: 4,
+        prTitle: "Change",
+        prBody: "",
+        prHtmlUrl: "https://example.test/pull/4",
+        prAuthor: "dev",
+        baseSha: "base",
+        headSha: opts.headSha,
+        baseRef: "main",
+        headRef: "feat",
+        draft: false,
+      }),
+    } as unknown as GithubPort;
+    const opencode: OpenCodePort = {
+      async run(input) {
+        const roleMatch = input.prompt.match(/Role id: (\w+)/);
+        const finding = {
+          severity: opts.severity,
+          confidence: 0.9,
+          category: "correctness",
+          file: "example.ts",
+          line: 1,
+          summary: opts.severity === "low" ? "advisory nit" : "high bug",
+          ...(roleMatch ? { reason: "details" } : { body: "details" }),
+        };
+        const text = roleMatch
+          ? JSON.stringify({ schema_version: 1, reviewer: roleMatch[1], verdict: "findings", findings: [finding] })
+          : JSON.stringify({
+              schema_version: 1,
+              verdict: "comment",
+              summary: opts.severity === "low" ? "one advisory" : "high finding",
+              findings: [finding],
+            });
+        return { stdout: text, stderr: "", exitCode: 0, text, usage: {} };
+      },
+    };
+    return { config, github, opencode };
+  }
+
+  it("keeps COMMENT-only defaults on earlier rounds and publishes a non-failing review-cap check", async () => {
+    const store = new JobStore(openDb(":memory:"));
+    const posted: Array<{ event?: string; body: string }> = [];
+    const checks: Array<{ name?: string; conclusion?: string; title?: string }> = [];
+    const { config, github, opencode } = capPipeline({ severity: "high", headSha: "round1sha", posted, checks });
+    const created = store.enqueue({ ...jobInput("round1sha"), reviewers: [] });
+    await createPipeline({ config, store, github, checkout: await fixtureCheckout(), opencode }).run(created.job.id);
+    expect(posted[0]?.event).toBe("COMMENT");
+    expect(store.getJob(created.job.id)?.review_event).toBe("COMMENT");
+    const cap = checks.filter((check) => check.name === "maomao/review-cap");
+    expect(cap.at(-1)?.conclusion).toBe("success");
+    expect(cap.at(-1)?.title).toMatch(/not reached/i);
+  });
+
+  it("approves at the cap when only low/info findings remain", async () => {
+    const store = new JobStore(openDb(":memory:"));
+    seedPublishedRound(store, "capsha1");
+    seedPublishedRound(store, "capsha2");
+    seedPublishedRound(store, "capsha3");
+    const posted: Array<{ event?: string; body: string }> = [];
+    const checks: Array<{ name?: string; conclusion?: string; title?: string }> = [];
+    const { config, github, opencode } = capPipeline({ severity: "low", headSha: "capsha4", posted, checks });
+    const created = store.enqueue({ ...jobInput("capsha4"), reviewers: [] });
+    await createPipeline({ config, store, github, checkout: await fixtureCheckout(), opencode }).run(created.job.id);
+    expect(posted[0]?.event).toBe("APPROVE");
+    expect(posted[0]?.body).toContain("<!-- maomao-review-cap-reached -->");
+    expect(posted[0]?.body).toContain("follow-up tickets");
+    expect(posted[0]?.body).toContain("advisory nit");
+    expect(store.getJob(created.job.id)?.review_event).toBe("APPROVE");
+    expect(checks.filter((check) => check.name === "maomao/review-cap").at(-1)?.conclusion).toBe("success");
+  });
+
+  it("requests changes at the cap when higher-severity findings remain", async () => {
+    const store = new JobStore(openDb(":memory:"));
+    seedPublishedRound(store, "rcsha1");
+    seedPublishedRound(store, "rcsha2");
+    seedPublishedRound(store, "rcsha3");
+    const posted: Array<{ event?: string; body: string }> = [];
+    const checks: Array<{ name?: string; conclusion?: string; title?: string }> = [];
+    const { config, github, opencode } = capPipeline({ severity: "high", headSha: "rcsha4", posted, checks });
+    const created = store.enqueue({ ...jobInput("rcsha4"), reviewers: [] });
+    await createPipeline({ config, store, github, checkout: await fixtureCheckout(), opencode }).run(created.job.id);
+    expect(posted[0]?.event).toBe("REQUEST_CHANGES");
+    expect(posted[0]?.body).toContain("<!-- maomao-review-cap-reached -->");
+    expect(posted[0]?.body).toContain("human must decide");
+    expect(posted[0]?.body).toContain("high bug");
+    expect(store.getJob(created.job.id)?.review_event).toBe("REQUEST_CHANGES");
+    expect(checks.filter((check) => check.name === "maomao/review-cap").at(-1)).toMatchObject({
+      conclusion: "failure",
+    });
+  });
+
+  it("does not restart the loop on a later push after the cap", async () => {
+    const store = new JobStore(openDb(":memory:"));
+    seedPublishedRound(store, "pushsha1");
+    seedPublishedRound(store, "pushsha2");
+    seedPublishedRound(store, "pushsha3");
+    const firstPosted: Array<{ event?: string; body: string }> = [];
+    const firstChecks: Array<{ name?: string; conclusion?: string; title?: string }> = [];
+    const first = capPipeline({ severity: "high", headSha: "pushsha4", posted: firstPosted, checks: firstChecks });
+    const fourth = store.enqueue({ ...jobInput("pushsha4"), reviewers: [] });
+    await createPipeline({
+      config: first.config,
+      store,
+      github: first.github,
+      checkout: await fixtureCheckout(),
+      opencode: first.opencode,
+    }).run(fourth.job.id);
+    expect(firstPosted[0]?.event).toBe("REQUEST_CHANGES");
+
+    const secondPosted: Array<{ event?: string; body: string }> = [];
+    const secondChecks: Array<{ name?: string; conclusion?: string; title?: string }> = [];
+    const second = capPipeline({ severity: "high", headSha: "pushsha5", posted: secondPosted, checks: secondChecks });
+    const fifth = store.enqueue({ ...jobInput("pushsha5"), reviewers: [] });
+    await createPipeline({
+      config: second.config,
+      store,
+      github: second.github,
+      checkout: await fixtureCheckout(),
+      opencode: second.opencode,
+    }).run(fifth.job.id);
+    expect(secondPosted[0]?.event).toBe("REQUEST_CHANGES");
+    expect(secondPosted[0]?.body).toContain("<!-- maomao-review-cap-reached -->");
+    expect(secondChecks.filter((check) => check.name === "maomao/review-cap").at(-1)?.conclusion).toBe("failure");
+    expect(store.getJob(fifth.job.id)?.review_event).toBe("REQUEST_CHANGES");
+  });
+});
+
 describe("profile revision consumption", () => {
   it("applies the active revision: constrains roles, overrides models, stamps the job", async () => {
     const config = loadConfig({

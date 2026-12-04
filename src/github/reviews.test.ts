@@ -156,4 +156,22 @@ describe("inline comment selection", () => {
     const body = buildReviewBody({ headSha: "abc123", summary: "sum", findingsCount: 0, reviewerCount: 1 });
     expect(body).not.toContain("not shown inline");
   });
+
+  it("appends the review-round cap section with the stable marker", () => {
+    const body = buildReviewBody({
+      headSha: "abc123",
+      summary: "sum",
+      findingsCount: 1,
+      reviewerCount: 1,
+      cap: {
+        path: "request_changes",
+        roundCount: 3,
+        cap: 3,
+        findings: [{ severity: "medium", summary: "leftover", file: "a.ts", line: 2 }],
+      },
+    });
+    expect(body).toContain("<!-- maomao-review-cap-reached -->");
+    expect(body).toContain("human must decide");
+    expect(body).toContain("**medium**: leftover — `a.ts:2`");
+  });
 });

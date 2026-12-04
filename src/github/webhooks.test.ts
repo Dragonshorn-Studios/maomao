@@ -807,6 +807,127 @@ describe("webhook handling", () => {
     expect(store.listJobs(10)).toHaveLength(2);
   });
 
+  it("resets the review-round cap on @maomao reset-rounds and does not treat a push as a reset", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      GITHUB_APP_SLUG: "maomao",
+      REVIEWER_ROUTING: "fixed",
+      REVIEWER_ROLES: "correctness",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const seed = (headSha: string) => {
+      const job = store.enqueue({
+        repoFullName: "acme/widgets",
+        repoOwner: "acme",
+        repoName: "widgets",
+        installationId: 42,
+        prNumber: 42,
+        prTitle: "Stack member",
+        prBody: "",
+        prHtmlUrl: "https://github.com/acme/widgets/pull/42",
+        prAuthor: "alice",
+        baseSha: "base42",
+        headSha,
+        baseRef: "main",
+        headRef: "feat-42",
+        reviewers: [],
+      }).job;
+      store.patchJob(job.id, { github_review_id: `rev-${headSha}`, review_event: "COMMENT" });
+      store.setJobState(job.id, "completed");
+    };
+    seed("head-a");
+    seed("head-b");
+    seed("head-c");
+    const queued = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 42,
+      prNumber: 42,
+      prTitle: "Stack member",
+      prBody: "",
+      prHtmlUrl: "https://github.com/acme/widgets/pull/42",
+      prAuthor: "alice",
+      baseSha: "base42",
+      headSha: "head-d",
+      baseRef: "main",
+      headRef: "feat-42",
+      reviewers: [],
+    }).job;
+    expect(store.reviewRoundState(queued, 3).capReached).toBe(true);
+
+    const checks: Array<{ name?: string; conclusion?: string }> = [];
+    const dismissed: number[] = [];
+    const { github, comments } = stackGithub({ pulls: { 42: resolvedStackPull(42, { headSha: "head-d" }) } });
+    const githubWithCap = {
+      ...github,
+      upsertCheckRun: async (input: { name?: string; conclusion?: string }) => {
+        checks.push(input);
+        return { id: "cap-check", url: "u" };
+      },
+      listReviews: async () => [
+        {
+          id: 77,
+          body: "<!-- maomao-review-cap-reached -->\ncap",
+          userLogin: "maomao[bot]",
+          verdict: "REQUEST_CHANGES" as const,
+        },
+      ],
+      dismissReview: async (input: { reviewId: number }) => {
+        dismissed.push(input.reviewId);
+      },
+    };
+
+    const resetBody = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9400, body: "@maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github: githubWithCap as unknown as GithubPort,
+      request: { event: "issue_comment", deliveryId: "rr1", signature: sign(secret, resetBody), rawBody: resetBody },
+    });
+    expect(result.body.reset).toBe(true);
+    expect(store.reviewRoundState(queued, 3).capReached).toBe(false);
+    expect(checks.at(-1)?.conclusion).toBe("success");
+    expect(dismissed).toEqual([77]);
+    expect(comments.at(-1)?.body).toMatch(/reset/i);
+
+    const dup = await handleGithubWebhook({
+      config,
+      store,
+      github: githubWithCap as unknown as GithubPort,
+      request: { event: "issue_comment", deliveryId: "rr1b", signature: sign(secret, resetBody), rawBody: resetBody },
+    });
+    expect(dup.body.duplicate).toBe(true);
+  });
+
+  it("refuses unauthorized @maomao reset-rounds", async () => {
+    const secret = "s3cret";
+    const config = loadConfig({
+      GITHUB_WEBHOOK_SECRET: secret,
+      GITHUB_APP_ID: "1",
+      GITHUB_APP_PRIVATE_KEY: "k",
+      REVIEWER_ROLES: "correctness",
+    });
+    const store = new JobStore(openDb(":memory:"));
+    const { github } = stackGithub({ permission: "read", pulls: { 42: resolvedStackPull(42) } });
+    const body = JSON.stringify(
+      commentPayload({ comment: { ...commentPayload().comment, id: 9401, body: "/maomao reset-rounds" } }),
+    );
+    const result = await handleGithubWebhook({
+      config,
+      store,
+      github,
+      request: { event: "issue_comment", deliveryId: "rr-unauth", signature: sign(secret, body), rawBody: body },
+    });
+    expect(result.body.ignored).toBe(true);
+    expect(String(result.body.reason)).toMatch(/not authorized/i);
+  });
+
   it("reruns a Maomao check-run as a full exact-head review", async () => {
     const secret = "s3cret";
     const config = loadConfig({

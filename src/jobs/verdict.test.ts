@@ -123,6 +123,41 @@ describe("review event resolution", () => {
     expect(result.event).toBe("COMMENT");
   });
 
+  it("applies cap-path APPROVE even when approve is disabled", () => {
+    const result = resolveReviewEvent(
+      input({
+        allowApprove: false,
+        clean: false,
+        findings: [{ severity: "low" }],
+        reviewCap: { reached: true, path: "approve", reason: "review-round cap reached" },
+      }),
+    );
+    expect(result.event).toBe("APPROVE");
+    expect(result.reason).toContain("review-round cap");
+  });
+
+  it("applies cap-path REQUEST_CHANGES even when request-changes is disabled", () => {
+    const result = resolveReviewEvent(
+      input({
+        allowRequestChanges: false,
+        clean: false,
+        findings: [{ severity: "high" }],
+        reviewCap: { reached: true, path: "request_changes", reason: "review-round cap reached" },
+      }),
+    );
+    expect(result.event).toBe("REQUEST_CHANGES");
+  });
+
+  it("still comments when a cap-path job is stale", () => {
+    const result = resolveReviewEvent(
+      input({
+        stale: true,
+        reviewCap: { reached: true, path: "approve" },
+      }),
+    );
+    expect(result.event).toBe("COMMENT");
+  });
+
   it("keeps request-changes precedence over the approve ceiling", () => {
     const result = resolveReviewEvent(
       input({

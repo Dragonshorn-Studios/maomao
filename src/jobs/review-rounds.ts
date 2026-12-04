@@ -1,0 +1,167 @@
+import type { Severity } from "../schema.js";
+import { severityRank } from "../schema.js";
+
+/** Hidden marker in cap-path review bodies so comment parsers agree with `maomao/review-cap`. */
+export const REVIEW_CAP_MARKER = "<!-- maomao-review-cap-reached -->";
+
+/** Stable native check name; safe to add as a required branch-protection check. */
+export const REVIEW_CAP_CHECK_NAME = "maomao/review-cap";
+
+export const DEFAULT_REVIEW_ROUND_CAP = 3;
+
+export type ReviewCapPath = "approve" | "request_changes";
+
+export interface PublishedReviewRound {
+  id: number;
+  headSha: string;
+  state: string;
+  githubReviewId: string | null;
+  finishedAt: string | null;
+}
+
+export interface ReviewRoundState {
+  /** Distinct published head SHAs in the current cycle, excluding the active job. */
+  shas: string[];
+  roundCount: number;
+  cap: number;
+  /** False when the operator set the cap to 0 (unbounded). */
+  capEnabled: boolean;
+  /** True once this cycle has already used `cap` published rounds (or was persisted). */
+  capReached: boolean;
+}
+
+/**
+ * One round is one completed, published `pr_review` of a distinct head SHA.
+ * Same-SHA reruns, failed/stale-without-publish, cancelled, and unpublished
+ * jobs do not increment the counter.
+ */
+export function countDistinctPublishedShas(
+  rounds: PublishedReviewRound[],
+  opts: { excludeJobId?: number; since?: string | null } = {},
+): { shas: string[]; count: number } {
+  const seen = new Set<string>();
+  const since = opts.since ?? null;
+  for (const round of rounds) {
+    if (opts.excludeJobId != null && round.id === opts.excludeJobId) continue;
+    if (!round.githubReviewId) continue;
+    if (round.state !== "completed" && round.state !== "stale") continue;
+    if (since && (round.finishedAt ?? "") < since) continue;
+    if (round.headSha) seen.add(round.headSha);
+  }
+  const shas = [...seen];
+  return { shas, count: shas.length };
+}
+
+export function reviewRoundStateFromCount(input: {
+  shas: string[];
+  cap: number;
+  persistedReached: boolean;
+}): ReviewRoundState {
+  const cap = Math.max(0, input.cap);
+  const capEnabled = cap > 0;
+  return {
+    shas: input.shas,
+    roundCount: input.shas.length,
+    cap,
+    capEnabled,
+    capReached: capEnabled && (input.persistedReached || input.shas.length >= cap),
+  };
+}
+
+/** Same ceiling as `GITHUB_REVIEW_APPROVE_MAX_SEVERITY=low` (low and info). */
+export function onlyLowOrInfoFindings(findings: Array<{ severity?: string | null }>): boolean {
+  return findings.every(
+    (finding) => severityRank((finding.severity ?? "info") as Severity) >= severityRank("low"),
+  );
+}
+
+/**
+ * Cap-path choice. `trustworthy` is false when the run was degraded (reviewer
+ * failure, aggregator fallback, withheld path-boundary findings) — we cannot
+ * certify that only low/info remain, so a human must decide.
+ */
+export function resolveReviewCapPath(input: {
+  findings: Array<{ severity?: string | null }>;
+  trustworthy: boolean;
+}): ReviewCapPath {
+  if (!input.trustworthy) return "request_changes";
+  return onlyLowOrInfoFindings(input.findings) ? "approve" : "request_changes";
+}
+
+export function reviewCapReason(path: ReviewCapPath, cap: number, roundCount: number): string {
+  if (path === "approve") {
+    return `review-round cap (${cap}) reached after ${roundCount} completed round(s); remaining findings are low/info`;
+  }
+  return `review-round cap (${cap}) reached after ${roundCount} completed round(s); higher-severity findings remain; a human must decide`;
+}
+
+export interface CapFindingLine {
+  severity?: string | null;
+  summary: string;
+  file?: string | null;
+  line?: number | null;
+}
+
+function findingLocation(finding: CapFindingLine): string {
+  const file = (finding.file ?? "").trim();
+  if (!file) return "";
+  return finding.line ? ` — \`${file}:${finding.line}\`` : ` — \`${file}\``;
+}
+
+function findingLine(finding: CapFindingLine): string {
+  const severity = (finding.severity ?? "info").trim() || "info";
+  const summary = finding.summary.trim() || "(no summary)";
+  return `- **${severity}**: ${summary}${findingLocation(finding)}`;
+}
+
+/**
+ * Review-body section for a cap verdict. Lists summary/severity/path only —
+ * never finding bodies or evidence, which can carry secret-shaped values.
+ */
+export function buildCapReviewSection(input: {
+  path: ReviewCapPath;
+  roundCount: number;
+  cap: number;
+  findings: CapFindingLine[];
+  limit?: number;
+}): string {
+  const limit = input.limit ?? 20;
+  const shown = input.findings.slice(0, limit);
+  const extra = input.findings.length - shown.length;
+  const lines = shown.map(findingLine);
+  if (extra > 0) lines.push(`- … and ${extra} more`);
+  const list = lines.length > 0 ? lines.join("\n") : "- (none)";
+  if (input.path === "approve") {
+    return [
+      REVIEW_CAP_MARKER,
+      `The review-round cap (${input.cap}) was reached after ${input.roundCount} completed round(s).`,
+      "Remaining low/info findings should be turned into follow-up tickets rather than blocking this PR. Maomao does not open those tickets itself.",
+      "",
+      "Remaining low/info findings:",
+      "",
+      list,
+      "",
+    ].join("\n");
+  }
+  return [
+    REVIEW_CAP_MARKER,
+    `The review-round cap (${input.cap}) was reached after ${input.roundCount} completed round(s).`,
+    "A **human must decide**. Agents must not start another fix round.",
+    "",
+    "Remaining findings:",
+    "",
+    list,
+    "",
+  ].join("\n");
+}
+
+export function mentionsResetRoundsCommand(body: string, mentionNames: string | readonly string[]): boolean {
+  const names = (Array.isArray(mentionNames) ? mentionNames : [mentionNames])
+    .map((name) => name.replace(/^@+/, "").replace(/\[bot\]$/i, ""))
+    .filter(Boolean);
+  if (names.length === 0) return false;
+  const mention = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const atCommand = new RegExp(`(^|\\s)@(?:${mention})(?:\\[bot\\])?\\s+reset-rounds\\b`, "i");
+  const slashCommand = new RegExp(`(^|\\s)/(?:${mention}|maomao)(?:\\[bot\\])?\\s+reset-rounds\\b`, "i");
+  return atCommand.test(body) || slashCommand.test(body);
+}

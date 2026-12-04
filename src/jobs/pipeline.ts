@@ -87,6 +87,19 @@ import {
   targetKey,
 } from "../routing/escalation.js";
 import { ReviewCheckPublisher, reviewCheckInputForState, reviewConclusionForJob } from "../checks/review-check.js";
+import {
+  REVIEW_CAP_CHECK_LABEL,
+  REVIEW_CAP_CHECK_NAME,
+  REVIEW_CAP_EXTERNAL_PREFIX,
+  reviewCapCheckInput,
+} from "../checks/review-cap.js";
+import {
+  REVIEW_CAP_MARKER,
+  resolveReviewCapPath,
+  reviewCapReason,
+  type ReviewCapPath,
+  type ReviewRoundState,
+} from "./review-rounds.js";
 import { TRUSTED_CHECK_NAMES, TrustedCheckRunner, trustedCheckNativeName, type TrustedCheckResult } from "../checks/trusted.js";
 import { mergeReadinessDecision } from "../checks/readiness.js";
 import type { TrustedCheckSettingsStore } from "../checks/settings.js";
@@ -165,6 +178,11 @@ export function createPipeline(deps: PipelineDeps) {
     publicUrl: deps.config.publicUrl,
   };
   const checks = deps.checkPublisher ?? new ReviewCheckPublisher(publisherDeps);
+  const reviewCapChecks = new ReviewCheckPublisher(publisherDeps, {
+    name: REVIEW_CAP_CHECK_NAME,
+    label: REVIEW_CAP_CHECK_LABEL,
+    externalPrefix: REVIEW_CAP_EXTERNAL_PREFIX,
+  });
   const readinessPublisher = new ReviewCheckPublisher(publisherDeps, {
     name: MERGE_READINESS_CHECK_NAME,
     label: "Maomao merge readiness",
@@ -745,9 +763,9 @@ export function createPipeline(deps: PipelineDeps) {
         } else if (job?.job_type === "repo_brief") {
           await runBriefJob(deps, forge, jobId, controller.signal);
         } else if (job?.job_type === "stack_review") {
-          await runStackJob(deps, forge, jobId, controller.signal, checks, { run: runTrustedChecks, finish: publishTrustedTerminal, complete: publishMergeReadiness, routed: waitForGuidedDiagnosisGrace });
+          await runStackJob(deps, forge, jobId, controller.signal, checks, { run: runTrustedChecks, finish: publishTrustedTerminal, complete: publishMergeReadiness, routed: waitForGuidedDiagnosisGrace }, reviewCapChecks);
         } else {
-          await runJob(deps, forge, jobId, controller.signal, checks, { run: runTrustedChecks, finish: publishTrustedTerminal, complete: publishMergeReadiness, routed: waitForGuidedDiagnosisGrace });
+          await runJob(deps, forge, jobId, controller.signal, checks, { run: runTrustedChecks, finish: publishTrustedTerminal, complete: publishMergeReadiness, routed: waitForGuidedDiagnosisGrace }, reviewCapChecks);
         }
       } finally {
         if (aborts.get(jobId) === controller) aborts.delete(jobId);
@@ -1033,6 +1051,7 @@ async function runJob(
   signal: AbortSignal,
   checks: ReviewCheckPublisher,
   trustedHooks: TrustedPipelineHooks,
+  reviewCapChecks: ReviewCheckPublisher,
 ): Promise<void> {
   const { store, config } = deps;
   let job = store.getJob(jobId);
@@ -1097,7 +1116,11 @@ async function runJob(
     const target = forgeTargetOf(job);
     const provider = forge.forJob(job);
     throwIfStale(store, jobId, signal);
-    const carriedPrior = await treeEquivalentReview(deps, provider, job);
+    const roundState = store.reviewRoundState(job, config.reviewRoundCap);
+    const carriedPrior = roundState.capReached ? undefined : await treeEquivalentReview(deps, provider, job);
+    if (roundState.capReached) {
+      store.log(jobId, `Review-round cap (${roundState.cap}) already reached for this pull request; skipping carry-forward and applying the cap path`);
+    }
     // In the byte-equivalent case the old review is not semantically stale,
     // so do not dismiss it merely because the commit object was rewritten.
     if (!carriedPrior) await dismissSupersededApprovals(deps, provider, job);
@@ -1331,6 +1354,7 @@ async function runJob(
       { ...latestBeforeCompletion, state: "completed" },
       terminalCheckInput,
     );
+    await publishReviewCapCheck(reviewCapChecks, latestBeforeCompletion, store.reviewRoundState(latestBeforeCompletion, config.reviewRoundCap), publication.capPath);
     if (terminalCheckInput.status === "completed") {
       await trustedHooks.complete(latestBeforeCompletion, terminalCheckInput.conclusion);
     }
@@ -1900,6 +1924,7 @@ async function runStackJob(
   signal: AbortSignal,
   checks: ReviewCheckPublisher,
   trustedHooks: TrustedPipelineHooks,
+  reviewCapChecks: ReviewCheckPublisher,
 ): Promise<void> {
   const { store, config } = deps;
   const job = store.getJob(jobId);
@@ -2073,7 +2098,7 @@ async function runStackJob(
         store.patchStackMember(member.id, { memberJobId, state: "reviewing" });
         if (enqueued.created) {
           store.log(jobId, `Reviewing stack member #${member.pr_number} as job ${memberJobId}`);
-          await runJob(deps, forge, memberJobId, signal, checks, trustedHooks);
+          await runJob(deps, forge, memberJobId, signal, checks, trustedHooks, reviewCapChecks);
           outcome = await waitForJob(deps.store, memberJobId, jobId, signal);
           // Run envelope (issue #136): only spend this run itself enqueued
           // counts — a reused job's recorded tokens belong to the run that
@@ -3358,6 +3383,8 @@ interface ReviewPublication {
   clean: boolean;
   /** The event this run would publish, even when an existing review makes reposting unnecessary. */
   event: ForgeVerdict;
+  /** Cap-path verdict when the per-PR review-round cap has been reached (issue #261). */
+  capPath?: ReviewCapPath;
   posted?: { id: string; url: string; postedFingerprints: string[]; bodyPublishedFingerprints?: string[] };
 }
 
@@ -3417,7 +3444,37 @@ async function publishReview(
     carriedVerdict === "COMMENT" ||
     (carriedVerdict === "APPROVE" && deps.config.reviewAllowApprove) ||
     (carriedVerdict === "REQUEST_CHANGES" && deps.config.reviewAllowRequestChanges);
-  const decision = job.review_mode === "carried" && carriedStillOpen && carriedEventAllowed && (carriedVerdict === "APPROVE" || carriedVerdict === "COMMENT" || carriedVerdict === "REQUEST_CHANGES")
+  const roundState = deps.store.reviewRoundState(job, deps.config.reviewRoundCap);
+  const capTrustworthy = allReviewersDone && !aggregatorFallback && !withheldCount && !deps.store.isStale(job.id);
+  const capPath = roundState.capReached
+    ? resolveReviewCapPath({ findings: publishable, trustworthy: capTrustworthy })
+    : undefined;
+  if (capPath) {
+    deps.store.markReviewCapReached(job);
+    deps.store.log(
+      job.id,
+      `Review-round cap (${roundState.cap}) reached after ${roundState.roundCount} completed round(s); applying ${capPath} regardless of GITHUB_REVIEW_ALLOW_APPROVE / GITHUB_REVIEW_ALLOW_REQUEST_CHANGES`,
+    );
+  }
+  const decision = capPath
+    ? resolveReviewEvent({
+        allowApprove: deps.config.reviewAllowApprove,
+        allowRequestChanges: deps.config.reviewAllowRequestChanges,
+        minSeverity: deps.config.reviewRequestChangesMinSeverity,
+        approveMaxSeverity: deps.config.reviewApproveMaxSeverity,
+        clean,
+        findings: publishable,
+        allReviewersDone,
+        aggregatorFallback,
+        withheldCount,
+        stale: deps.store.isStale(job.id),
+        reviewCap: {
+          reached: true,
+          path: capPath,
+          reason: reviewCapReason(capPath, roundState.cap, roundState.roundCount),
+        },
+      })
+    : job.review_mode === "carried" && carriedStillOpen && carriedEventAllowed && (carriedVerdict === "APPROVE" || carriedVerdict === "COMMENT" || carriedVerdict === "REQUEST_CHANGES")
     ? {
         event: carriedVerdict as ForgeVerdict,
         reason: `carried forward from tree-equivalent review job ${carriedPrior?.id} at ${carriedPrior?.head_sha.slice(0, 8)}`,
@@ -3435,18 +3492,28 @@ async function publishReview(
         stale: deps.store.isStale(job.id),
       });
 
+  const alreadyCap = already
+    ? existing.some((summary) => summary.id === already.id && summary.body.includes(REVIEW_CAP_MARKER))
+    : false;
+  const capEscalates = Boolean(capPath && already && (!alreadyCap || already.verdict !== decision.event));
   const escalatesExisting =
-    already && decision.event === "REQUEST_CHANGES" && already.verdict != null && already.verdict !== "REQUEST_CHANGES";
+    capEscalates ||
+    (already && decision.event === "REQUEST_CHANGES" && already.verdict != null && already.verdict !== "REQUEST_CHANGES");
   if (already && !escalatesExisting) {
     deps.store.log(job.id, `Review already exists for ${job.head_sha}; skipping publish`);
     deps.store.patchJob(job.id, {
       review_event: "COMMENT",
       review_event_reason: "existing maomao review found by marker",
     });
-    return { clean, event: decision.event, posted: { ...already, postedFingerprints: [] } };
+    return { clean, event: decision.event, capPath, posted: { ...already, postedFingerprints: [] } };
   }
   if (already && escalatesExisting) {
-    deps.store.log(job.id, `Posting a new REQUEST_CHANGES review for ${job.head_sha}; the existing review was ${already.verdict}`);
+    deps.store.log(
+      job.id,
+      capPath
+        ? `Posting a cap-path ${decision.event} review for ${job.head_sha}; the existing review was ${already.verdict}`
+        : `Posting a new REQUEST_CHANGES review for ${job.head_sha}; the existing review was ${already.verdict}`,
+    );
   }
 
   for (const { finding, violations } of outside) {
@@ -3485,11 +3552,12 @@ async function publishReview(
   }
 
   // Withheld findings still post: the suppression notice must reach the PR.
-  if (clean && withheldCount === 0 && !deps.config.postEmptyReview && job.review_mode !== "carried") {
+  // Cap-path verdicts always post — APPROVE/REQUEST_CHANGES is the terminal signal.
+  if (clean && withheldCount === 0 && !deps.config.postEmptyReview && job.review_mode !== "carried" && !capPath) {
     const reason = `${decision.reason}; not posting because POST_EMPTY_REVIEW is false`;
     deps.store.log(job.id, `Clean review with no findings; POST_EMPTY_REVIEW is false, not posting`);
     deps.store.patchJob(job.id, { review_event: "COMMENT", review_event_reason: reason });
-    return { clean, event: decision.event };
+    return { clean, event: decision.event, capPath };
   }
 
   deps.store.log(job.id, `Review event: ${decision.event} (${decision.reason})`);
@@ -3535,6 +3603,22 @@ async function publishReview(
     findingsCount,
     reviewerCount,
     demoted,
+    ...(capPath
+      ? {
+          cap: {
+            path: capPath,
+            roundCount: roundState.roundCount,
+            cap: roundState.cap,
+            findings: publishable.map((finding) => ({
+              severity: finding.severity,
+              summary: finding.summary,
+              file: finding.file,
+              line: finding.line,
+            })),
+            limit: approvalBodyLimit,
+          },
+        }
+      : {}),
     demotedLimit: approvalBodyOnly ? approvalBodyLimit : undefined,
     withheldCount,
     withheldRefs: [...withheldRefs],
@@ -3632,7 +3716,22 @@ async function publishReview(
   for (const warning of posted.warnings ?? []) {
     deps.store.log(job.id, warning, "warn");
   }
-  return { clean, event: decision.event, posted: { ...posted, postedFingerprints, bodyPublishedFingerprints } };
+  return { clean, event: decision.event, capPath, posted: { ...posted, postedFingerprints, bodyPublishedFingerprints } };
+}
+
+async function publishReviewCapCheck(
+  publisher: ReviewCheckPublisher,
+  job: JobRow,
+  round: ReviewRoundState,
+  capPath: ReviewCapPath | undefined,
+): Promise<void> {
+  if (job.job_type !== "pr_review" || job.pr_number <= 0) return;
+  const displayed = round.shas.includes(job.head_sha)
+    ? round
+    : { ...round, roundCount: round.roundCount + 1, shas: [...round.shas, job.head_sha] };
+  const input = reviewCapCheckInput({ round: displayed, path: capPath });
+  if (!input) return;
+  await publisher.publish(job, input);
 }
 
 async function dispatchExternalEscalation(

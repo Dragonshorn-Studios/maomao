@@ -239,6 +239,17 @@ function migrate(db: SqliteDb): void {
       PRIMARY KEY (provider, provider_instance, delivery_id)
     );
 
+    CREATE TABLE IF NOT EXISTS pr_review_cycles (
+      ${PROVIDER_COLUMNS},
+      repo_full_name TEXT NOT NULL,
+      pr_number INTEGER NOT NULL,
+      cycle_started_at TEXT NOT NULL,
+      cap_reached_at TEXT,
+      reset_by TEXT,
+      reset_at TEXT,
+      PRIMARY KEY (provider, provider_instance, repo_full_name, pr_number)
+    );
+
     CREATE TABLE IF NOT EXISTS check_publications (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ${PROVIDER_COLUMNS},
