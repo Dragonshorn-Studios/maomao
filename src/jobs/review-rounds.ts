@@ -32,6 +32,17 @@ export interface ReviewRoundState {
   resetAt: string | null;
 }
 
+function isCountablePublishedRound(
+  round: PublishedReviewRound,
+  opts: { excludeJobId?: number; since?: string | null },
+): boolean {
+  if (opts.excludeJobId != null && round.id === opts.excludeJobId) return false;
+  if (!round.githubReviewId) return false;
+  if (round.state !== "completed" && round.state !== "stale") return false;
+  if (opts.since && (round.finishedAt ?? "") < opts.since) return false;
+  return Boolean(round.headSha);
+}
+
 /**
  * One round is one completed, published `pr_review` of a distinct head SHA.
  * Same-SHA reruns, failed/stale-without-publish, cancelled, and unpublished
@@ -42,17 +53,65 @@ export function countDistinctPublishedShas(
   opts: { excludeJobId?: number; excludeHeadSha?: string; since?: string | null } = {},
 ): { shas: string[]; count: number } {
   const seen = new Set<string>();
-  const since = opts.since ?? null;
   for (const round of rounds) {
-    if (opts.excludeJobId != null && round.id === opts.excludeJobId) continue;
+    if (!isCountablePublishedRound(round, opts)) continue;
     if (opts.excludeHeadSha && round.headSha === opts.excludeHeadSha) continue;
-    if (!round.githubReviewId) continue;
-    if (round.state !== "completed" && round.state !== "stale") continue;
-    if (since && (round.finishedAt ?? "") < since) continue;
-    if (round.headSha) seen.add(round.headSha);
+    seen.add(round.headSha);
   }
   const shas = [...seen];
   return { shas, count: shas.length };
+}
+
+/**
+ * Head SHA of the most recently finished published round. A rerun of that
+ * latest SHA is not a new round; force-pushing an older already-reviewed SHA
+ * is, and must not evade the cap.
+ */
+export function latestPublishedHeadSha(
+  rounds: PublishedReviewRound[],
+  opts: { excludeJobId?: number; since?: string | null } = {},
+): string | undefined {
+  let latest: PublishedReviewRound | undefined;
+  for (const round of rounds) {
+    if (!isCountablePublishedRound(round, opts)) continue;
+    if (!latest) {
+      latest = round;
+      continue;
+    }
+    const finished = round.finishedAt ?? "";
+    const latestFinished = latest.finishedAt ?? "";
+    if (finished > latestFinished || (finished === latestFinished && round.id > latest.id)) {
+      latest = round;
+    }
+  }
+  return latest?.headSha;
+}
+
+/** True for Maomao's own standing cap-path REQUEST_CHANGES review. */
+export function isBlockingCapReview(review: {
+  dismissed?: boolean;
+  verdict?: string | null;
+  body?: string | null;
+}): boolean {
+  if (review.dismissed) return false;
+  if (review.verdict !== "REQUEST_CHANGES") return false;
+  return (review.body ?? "").includes(REVIEW_CAP_MARKER);
+}
+
+/**
+ * Round count shown on `maomao/review-cap`. A failed/cancelled job is not a
+ * completed round. A new successful SHA that is not yet in `round.shas` is
+ * counted as the in-progress round.
+ */
+export function displayedReviewRoundCount(input: {
+  round: ReviewRoundState;
+  headSha: string;
+  terminal?: "failed" | "cancelled" | "stale";
+}): number {
+  if (input.round.shas.includes(input.headSha)) return input.round.roundCount;
+  if (input.terminal) return input.round.roundCount;
+  if (input.round.capReached) return input.round.roundCount;
+  return input.round.roundCount + 1;
 }
 
 /** Cap is GitHub-only until other forges have a reset-rounds command. */
