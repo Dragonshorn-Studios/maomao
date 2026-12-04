@@ -126,6 +126,12 @@ describe("displayedReviewRoundCount", () => {
     expect(displayedReviewRoundCount({ round, headSha: "failed", terminal: "failed" })).toBe(0);
     expect(displayedReviewRoundCount({ round: { ...round, shas: ["a"], roundCount: 1 }, headSha: "next" })).toBe(2);
   });
+
+  it("does not increment past the cap for a new SHA once capReached is set", () => {
+    const round = reviewRoundStateFromCount({ shas: ["a", "b", "c"], cap: 3, persistedReached: true });
+    expect(round.capReached).toBe(true);
+    expect(displayedReviewRoundCount({ round, headSha: "d" })).toBe(3);
+  });
 });
 
 describe("reviewRoundStateFromCount", () => {

@@ -4007,7 +4007,7 @@ describe("review-round cap (issue #261)", () => {
     seedPublishedRound(store, "rcsha2");
     seedPublishedRound(store, "rcsha3");
     const posted: Array<{ event?: string; body: string }> = [];
-    const checks: Array<{ name?: string; conclusion?: string; title?: string }> = [];
+    const checks: Array<{ name?: string; conclusion?: string; title?: string; summary?: string }> = [];
     const { config, github, opencode } = capPipeline({ severity: "high", headSha: "rcsha4", posted, checks });
     const created = store.enqueue({ ...jobInput("rcsha4"), reviewers: [] });
     await createPipeline({ config, store, github, checkout: await fixtureCheckout(), opencode }).run(created.job.id);
@@ -4019,6 +4019,9 @@ describe("review-round cap (issue #261)", () => {
     expect(checks.filter((check) => check.name === "maomao/review-cap").at(-1)).toMatchObject({
       conclusion: "failure",
     });
+    expect(checks.filter((check) => check.name === "maomao/review-cap").at(-1)?.summary).toMatch(
+      /finished 3 review round\(s\) \(cap 3\)/,
+    );
   });
 
   it("does not restart the loop on a later push after the cap", async () => {
