@@ -379,7 +379,7 @@ describe("rendering", () => {
   it("shows the real job card with its state", async () => {
     const html = await (await app.request("/dev/ui/job-card/completed/frame")).text();
     expect(html).toContain("Harden session cookie flags on /api");
-    expect(html).toContain("state-completed");
+    expect(html).toContain("state-completed-neutral");
     expect(html).toContain('class="queue"');
   });
 

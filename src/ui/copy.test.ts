@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { jobFixture } from "../ui-workbench/fixtures.js";
 import { jobMetricsFromRuns } from "./metrics.js";
-import { renderMemberCard, renderQueueCard } from "./pages.js";
+import { renderJob, renderMemberCard, renderQueueCard } from "./pages.js";
 import {
   aggregateStackBadge,
   jobBadge,
@@ -12,7 +12,6 @@ import {
 
 const delivered = {
   github_review_id: "rev-1",
-  published_at: "2026-01-05T09:14:00.000Z",
 } as const;
 
 describe("jobBadge verdict mapping", () => {
@@ -37,22 +36,27 @@ describe("jobBadge verdict mapping", () => {
     });
   });
 
-  it("treats published_at without github_review_id as a delivered review", () => {
+  it("treats github_review_url without github_review_id as a delivered review", () => {
     expect(
-      jobBadge({ state: "completed", review_event: "APPROVE", github_review_id: null, published_at: "2026-01-01T00:00:00Z" }),
+      jobBadge({
+        state: "completed",
+        review_event: "APPROVE",
+        github_review_id: null,
+        github_review_url: "https://github.com/acme/ledger/pull/1#pullrequestreview-9",
+      }),
     ).toMatchObject({ stateClass: "approved" });
   });
 
-  it("keeps COMPLETED when the review was never posted", () => {
+  it("keeps a neutral COMPLETED when the review was never posted", () => {
     expect(jobBadge({ state: "completed", review_event: "COMMENT" })).toMatchObject({
-      stateClass: "completed",
+      stateClass: "completed-neutral",
       text: "Completed",
     });
   });
 
-  it("keeps COMPLETED when there is no review_event", () => {
+  it("keeps a neutral COMPLETED when there is no review_event", () => {
     expect(jobBadge({ state: "completed", github_review_id: "9" })).toMatchObject({
-      stateClass: "completed",
+      stateClass: "completed-neutral",
       text: "Completed",
     });
   });
@@ -89,18 +93,21 @@ describe("aggregateStackBadge", () => {
     expect(aggregateStackBadge([approve], ["failed"]).stateClass).toBe("failed");
   });
 
-  it("shows CANCELLED when a member was cancelled, unless one failed", () => {
+  it("shows CANCELLED when a member job was cancelled, unless one failed", () => {
     expect(aggregateStackBadge([approve, { state: "cancelled" }]).stateClass).toBe("cancelled");
-    expect(aggregateStackBadge([approve], ["skipped"]).stateClass).toBe("cancelled");
     expect(aggregateStackBadge([{ state: "cancelled" }], ["failed"]).stateClass).toBe("failed");
+  });
+
+  it("does not treat a skipped stack member as a cancelled job", () => {
+    expect(aggregateStackBadge([approve], ["skipped"]).stateClass).toBe("approved");
   });
 
   it("keeps a neutral COMPLETED when no member delivered a verdict", () => {
     expect(aggregateStackBadge([{ state: "completed", review_event: "COMMENT" }])).toMatchObject({
-      stateClass: "completed",
+      stateClass: "completed-neutral",
       text: "Completed",
     });
-    expect(aggregateStackBadge([]).stateClass).toBe("completed");
+    expect(aggregateStackBadge([]).stateClass).toBe("completed-neutral");
   });
 
   it("only aggregates a completed stack_review parent", () => {
@@ -165,5 +172,53 @@ describe("queue badges in HTML", () => {
     expect(html).toContain("state-changes-requested");
     expect(html).toContain("st-approved");
     expect(html).toContain("st-changes-requested");
+  });
+});
+
+describe("job-detail badges", () => {
+  it("renders the delivered verdict on the job-detail state chip", () => {
+    const job = jobFixture({
+      state: "completed",
+      review_event: "APPROVE",
+      github_review_id: "99",
+    });
+    const html = renderJob(job, [], []);
+    expect(html).toMatch(/<dt>State<\/dt>\s*<dd>[\s\S]*?state-approved/);
+    expect(html).toContain("Approved");
+  });
+
+  it("aggregates member verdicts on the stack detail chip and rail", () => {
+    const stack = jobFixture({ id: 500, job_type: "stack_review", state: "completed", pr_number: 500 });
+    const html = renderJob(stack, [], [], {
+      stackMembers: [
+        {
+          position: 1,
+          pr_number: 501,
+          base_ref: "main",
+          head_ref: "a",
+          base_sha: "aa",
+          head_sha: "bb",
+          member_job_id: 501,
+          state: "done",
+        },
+        {
+          position: 2,
+          pr_number: 502,
+          base_ref: "a",
+          head_ref: "b",
+          base_sha: "bb",
+          head_sha: "cc",
+          member_job_id: 502,
+          state: "done",
+        },
+      ],
+      memberJobs: [
+        { job: jobFixture({ id: 501, pr_number: 501, state: "completed", review_event: "APPROVE", github_review_id: "a" }), position: 1 },
+        { job: jobFixture({ id: 502, pr_number: 502, state: "completed", review_event: "COMMENT", github_review_id: "b" }), position: 2 },
+      ],
+    });
+    expect(html).toMatch(/<dt>State<\/dt>\s*<dd>[\s\S]*?state-commented/);
+    expect(html).toContain("state-approved");
+    expect(html).toContain("stack-member");
   });
 });

@@ -1271,8 +1271,8 @@ h1 a.pr-external { font-size: 0.72em; }
   white-space: nowrap;
 }
 .state .mark { font-size: 0.7rem; }
-.state-completed { color: var(--ink-soft, var(--ink)); background: var(--surface-2); }
-.state-done, .state-approved { color: var(--jade); background: var(--jade-soft); }
+.state-completed, .state-done, .state-approved { color: var(--jade); background: var(--jade-soft); }
+.state-completed-neutral { color: var(--ink-soft, var(--ink)); background: var(--surface-2); }
 .state-commented { color: var(--amber); background: var(--amber-soft); }
 .state-changes-requested { color: var(--cinnabar); background: var(--cinnabar-soft); }
 .state-failed { color: var(--cinnabar); background: var(--cinnabar-soft); }
@@ -1458,7 +1458,7 @@ h1 a.pr-external { font-size: 0.72em; }
   color: var(--jade);
   background: var(--jade-soft);
 }
-.stack-mini-member.st-completed .stack-mini-node {
+.stack-mini-member.st-completed-neutral .stack-mini-node {
   border-color: var(--ink-soft);
   color: var(--ink-soft);
   background: var(--surface-2);

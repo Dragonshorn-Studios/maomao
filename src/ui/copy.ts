@@ -54,8 +54,7 @@ export interface ReviewBadgeJob {
   job_type?: string;
   review_event?: string | null;
   github_review_id?: string | null;
-  /** Optional: a delivered review may be recorded as published_at instead of github_review_id. */
-  published_at?: string | null;
+  github_review_url?: string | null;
 }
 
 const VERDICT_BADGES: Record<"COMMENT" | "APPROVE" | "REQUEST_CHANGES", JobBadge> = {
@@ -89,9 +88,14 @@ function withStateClass(state: string): JobBadge {
   return { ...jobStateLabel(state), stateClass: state };
 }
 
+/** Completed with no delivered verdict: same copy as COMPLETED, but a class that stays off the shared jade `.state-completed` chips. */
+function completedNeutral(): JobBadge {
+  return { ...jobStateLabel("completed"), stateClass: "completed-neutral" };
+}
+
 /** True when a review actually landed on the forge, not just a recorded intent. */
 export function reviewWasDelivered(job: ReviewBadgeJob): boolean {
-  return Boolean(job.github_review_id || job.published_at);
+  return Boolean(job.github_review_id || job.github_review_url);
 }
 
 export function deliveredReviewEvent(job: ReviewBadgeJob): "COMMENT" | "APPROVE" | "REQUEST_CHANGES" | null {
@@ -114,7 +118,7 @@ export function jobBadge(job: ReviewBadgeJob): JobBadge {
   if (job.state !== "completed") return withStateClass(job.state);
   const event = deliveredReviewEvent(job);
   if (event) return VERDICT_BADGES[event];
-  return withStateClass("completed");
+  return completedNeutral();
 }
 
 /**
@@ -127,11 +131,7 @@ export function aggregateStackBadge(memberJobs: ReviewBadgeJob[], memberRunState
   if (memberJobs.some((member) => member.state === "failed") || runStates.includes("failed")) {
     return withStateClass("failed");
   }
-  if (
-    memberJobs.some((member) => member.state === "cancelled") ||
-    runStates.includes("cancelled") ||
-    runStates.includes("skipped")
-  ) {
+  if (memberJobs.some((member) => member.state === "cancelled") || runStates.includes("cancelled")) {
     return withStateClass("cancelled");
   }
   let worst: "COMMENT" | "APPROVE" | "REQUEST_CHANGES" | null = null;
@@ -141,7 +141,7 @@ export function aggregateStackBadge(memberJobs: ReviewBadgeJob[], memberRunState
     if (!worst || VERDICT_RANK[event] > VERDICT_RANK[worst]) worst = event;
   }
   if (worst) return VERDICT_BADGES[worst];
-  return withStateClass("completed");
+  return completedNeutral();
 }
 
 export function stackCardBadge(job: ReviewBadgeJob, memberJobs: ReviewBadgeJob[], memberRunStates: string[] = []): JobBadge {
