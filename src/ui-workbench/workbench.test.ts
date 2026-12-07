@@ -383,6 +383,13 @@ describe("rendering", () => {
     expect(html).toContain('class="queue"');
   });
 
+  it("shows stack-strip verdict node colors", async () => {
+    const html = await (await app.request("/dev/ui/stack-strip/members/frame")).text();
+    expect(html).toContain("st-approved");
+    expect(html).toContain("st-reviewing");
+    expect(html).toContain("st-queued");
+  });
+
   it("shows the live and failed job states", async () => {
     const live = await (await app.request("/dev/ui/job-card/reviewing/frame")).text();
     expect(live).toContain("state-reviewing");

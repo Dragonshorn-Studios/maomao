@@ -52,6 +52,9 @@ describe("theme tokens", () => {
     expect(THEME_CSS).toContain(".state-changes-requested");
     expect(THEME_CSS).toContain(".state-completed-neutral");
     expect(THEME_CSS).toMatch(/\.state-completed, \.state-done, \.state-approved \{ color: var\(--jade\)/);
+    expect(THEME_CSS).toContain(".stack-mini-member.st-commented");
+    expect(THEME_CSS).toContain(".stack-mini-member.st-changes-requested");
+    expect(THEME_CSS).toContain(".stack-mini-member.st-completed-neutral");
     expect(THEME_CSS).not.toContain("#6ecad6");
     expect(THEME_CSS).toContain(".finding.is-unconfirmed");
     expect(THEME_CSS).toContain("details.finding");

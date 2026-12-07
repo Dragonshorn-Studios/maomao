@@ -7612,3 +7612,85 @@ describe("merge-group job UI", () => {
     expect(homeHtml).not.toContain('acme/widgets #8 · GitHub merge group');
   });
 });
+
+describe("stack review verdict badges", () => {
+  it("renders aggregated verdicts on GET /jobs/:id and the home queue", async () => {
+    const { app, store } = testApp();
+    const stack = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 9,
+      prNumber: 42,
+      prTitle: "top of stack",
+      prBody: "",
+      prHtmlUrl: "",
+      prAuthor: "alice",
+      baseSha: "b41",
+      headSha: "h42",
+      baseRef: "main",
+      headRef: "feat-b",
+      reviewers: [{ role: "stack_cumulative", title: "Stack cumulative" }],
+      jobType: "stack_review",
+      dedupKey: "stack:s1",
+    }).job;
+    store.insertStackMembers(stack.id, [
+      { position: 1, prNumber: 41, baseRef: "main", headRef: "feat-a", baseSha: "b41", headSha: "h41" },
+      { position: 2, prNumber: 42, baseRef: "feat-a", headRef: "feat-b", baseSha: "h41", headSha: "h42" },
+    ]);
+    const members = store.listStackMembers(stack.id);
+    const first = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 9,
+      prNumber: 41,
+      prTitle: "member 1",
+      prBody: "",
+      prHtmlUrl: "",
+      prAuthor: "alice",
+      baseSha: "b41",
+      headSha: "h41",
+      baseRef: "main",
+      headRef: "feat-a",
+      reviewers: [{ role: "correctness", title: "Correctness" }],
+    }).job;
+    const second = store.enqueue({
+      repoFullName: "acme/widgets",
+      repoOwner: "acme",
+      repoName: "widgets",
+      installationId: 9,
+      prNumber: 42,
+      prTitle: "member 2",
+      prBody: "",
+      prHtmlUrl: "",
+      prAuthor: "alice",
+      baseSha: "h41",
+      headSha: "h42",
+      baseRef: "feat-a",
+      headRef: "feat-b",
+      reviewers: [{ role: "correctness", title: "Correctness" }],
+    }).job;
+    store.patchStackMember(members[0]!.id, { memberJobId: first.id, state: "done" });
+    store.patchStackMember(members[1]!.id, { memberJobId: second.id, state: "done" });
+    store.setJobState(first.id, "completed");
+    store.setJobState(second.id, "completed");
+    store.patchJob(first.id, { review_event: "APPROVE", github_review_id: "r-approve" });
+    store.patchJob(second.id, { review_event: "REQUEST_CHANGES", github_review_id: "r-changes" });
+    store.setJobState(stack.id, "completed");
+
+    const detail = await app.request(`/jobs/${stack.id}`);
+    expect(detail.status).toBe(200);
+    const html = await detail.text();
+    expect(html).toMatch(/<dt>State<\/dt>\s*<dd>[\s\S]*?state-changes-requested/);
+    expect(html).toContain("state-approved");
+    expect(html).toContain("Requested changes");
+    expect(html).toContain("Approved");
+    expect(html).toContain("stack-member");
+
+    const homeHtml = await (await app.request("/")).text();
+    expect(homeHtml).toContain("state-changes-requested");
+    expect(homeHtml).toContain("st-approved");
+    expect(homeHtml).toContain("st-changes-requested");
+  });
+});
