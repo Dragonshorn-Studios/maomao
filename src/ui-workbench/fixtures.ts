@@ -258,6 +258,9 @@ export function boardRow(
   pr_title: string;
   head_sha: string;
   review_mode: JobRow["review_mode"];
+  review_event: string | null;
+  github_review_id: string | null;
+  github_review_url: string | null;
   stack_job_id: number | null;
 } {
   return {
@@ -272,6 +275,9 @@ export function boardRow(
     pr_title: job.pr_title,
     head_sha: job.head_sha,
     review_mode: job.review_mode,
+    review_event: job.review_event,
+    github_review_id: job.github_review_id,
+    github_review_url: job.github_review_url,
     stack_job_id: overrides.stackJobId ?? null,
   };
 }

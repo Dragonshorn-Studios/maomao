@@ -19,6 +19,7 @@ describe("jobBadge verdict mapping", () => {
     expect(jobBadge({ state: "completed", review_event: "COMMENT", ...delivered })).toMatchObject({
       stateClass: "commented",
       text: "Commented",
+      mark: "●",
     });
   });
 
@@ -26,6 +27,7 @@ describe("jobBadge verdict mapping", () => {
     expect(jobBadge({ state: "completed", review_event: "APPROVE", github_review_id: "7" })).toMatchObject({
       stateClass: "approved",
       text: "Approved",
+      mark: "✓",
     });
   });
 
@@ -33,6 +35,21 @@ describe("jobBadge verdict mapping", () => {
     expect(jobBadge({ state: "completed", review_event: "REQUEST_CHANGES", github_review_id: "8" })).toMatchObject({
       stateClass: "changes-requested",
       text: "Requested changes",
+      mark: "✕",
+    });
+  });
+
+  it("links a delivered verdict to the posted review URL", () => {
+    expect(
+      jobBadge({
+        state: "completed",
+        review_event: "APPROVE",
+        github_review_id: "7",
+        github_review_url: "https://github.com/acme/ledger/pull/1#pullrequestreview-7",
+      }),
+    ).toMatchObject({
+      href: "https://github.com/acme/ledger/pull/1#pullrequestreview-7",
+      mark: "✓",
     });
   });
 
@@ -148,8 +165,24 @@ describe("queue badges in HTML", () => {
       state: "completed",
       review_event: "APPROVE",
       github_review_id: "12",
+      github_review_url: "https://github.com/acme/ledger/pull/413#pullrequestreview-12",
     });
-    expect(renderMemberCard(approved, 2)).toContain("state-approved");
+    const approvedHtml = renderMemberCard(approved, 2);
+    expect(approvedHtml).toContain("state-approved");
+    expect(approvedHtml).toContain("✓");
+    expect(approvedHtml).toContain('href="https://github.com/acme/ledger/pull/413#pullrequestreview-12"');
+
+    const changes = jobFixture({
+      id: 414,
+      state: "completed",
+      review_event: "REQUEST_CHANGES",
+      github_review_id: "13",
+      github_review_url: "https://github.com/acme/ledger/pull/414#pullrequestreview-13",
+    });
+    const changesHtml = renderQueueCard(changes, jobMetricsFromRuns(changes, []));
+    expect(changesHtml).toContain("state-changes-requested");
+    expect(changesHtml).toContain("✕");
+    expect(changesHtml).toContain('href="https://github.com/acme/ledger/pull/414#pullrequestreview-13"');
   });
 
   it("aggregates the worst member verdict onto a completed stack card", () => {
@@ -185,6 +218,7 @@ describe("job-detail badges", () => {
     const html = renderJob(job, [], []);
     expect(html).toMatch(/<dt>State<\/dt>\s*<dd>[\s\S]*?state-approved/);
     expect(html).toContain("Approved");
+    expect(html).toContain("✓");
   });
 
   it("aggregates member verdicts on the stack detail chip and rail", () => {
