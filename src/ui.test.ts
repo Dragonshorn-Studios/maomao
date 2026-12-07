@@ -2372,6 +2372,25 @@ describe("review job list filters, nested stack members, and reviewer board", ()
     expect(html).not.toContain("state-changes-requested");
   });
 
+  it("keeps Done when a posted review's job is later cancelled or stale", () => {
+    const posted = {
+      review_event: "COMMENT",
+      github_review_id: "11",
+      github_review_url: "https://github.com/acme/widgets/pull/41#pullrequestreview-11",
+    };
+    for (const later of ["cancelled", "stale"] as const) {
+      const { store } = stackFixture();
+      const memberJob = store.listJobs(10).find((job) => job.job_type === "pr_review")!;
+      store.patchReviewer(store.listReviewerRuns(memberJob.id)[0]!.id, { state: "done" });
+      store.patchJob(memberJob.id, posted);
+      store.setJobState(memberJob.id, later);
+      const html = renderReviewerBoard(store.listReviewerRunBoard().rows, {});
+      expect(html).toMatch(/<td class="run-state"><span class="state state-done"[^>]*>[\s\S]*?Done<\/span><\/td>/);
+      expect(html).not.toContain("state-commented");
+      expect(html).not.toContain(`state-${later}`);
+    }
+  });
+
   it("filters the reviewer board by run state and pages", () => {
     const { store } = stackFixture();
     // Flip one member run to running so the state filter has something to find.

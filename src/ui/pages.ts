@@ -949,7 +949,9 @@ export function renderReviewerBoard(
       };
       const verdict = jobBadge(job);
       const state: JobBadge =
-        row.state === "done" && deliveredReviewEvent(job) ? verdict : { ...run, stateClass: row.state };
+        row.state === "done" && job.state === "completed" && deliveredReviewEvent(job)
+          ? verdict
+          : { ...run, stateClass: row.state };
       const owner =
         row.job_type === "stack_review"
           ? `stack job ${row.job_id}`
