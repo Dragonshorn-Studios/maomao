@@ -2350,6 +2350,7 @@ export function createApp(ctx: ServerContext): Hono<AppEnv> {
         scanIssueCreation: scanIssueCreationData(job),
         scanIssues: job.job_type === "health_scan" ? ctx.store.listScanIssues(job.id) : undefined,
         stackMembers: job.job_type === "stack_review" ? ctx.store.listStackMembers(job.id) : undefined,
+        memberJobs: job.job_type === "stack_review" ? ctx.store.memberJobsForStacks([job.id]).get(job.id) : undefined,
         mergeCapabilities: job.job_type === "pr_review" && mergeCapabilities ? await mergeCapabilities.forJob(job) : undefined,
         mergeLifecycle: job.job_type === "pr_review" ? mergeLifecycleFor(
           job,

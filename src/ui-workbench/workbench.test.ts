@@ -489,8 +489,8 @@ describe("design tokens", () => {
       .find((group) => group.title === "Colors")
       ?.tokens.find((token) => token.name === "chat-thought");
     expect(thought?.light).toBe("var(--plum)");
-    expect(thought?.resolvedLight).toBe("#1f6a4e");
-    expect(thought?.resolvedDark).toBe("#7dcea0");
+    expect(thought?.resolvedLight).toBe("#6b3a58");
+    expect(thought?.resolvedDark).toBe("#d4a8c2");
   });
 
   it("keeps a token that the dark set does not redeclare", () => {

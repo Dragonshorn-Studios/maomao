@@ -30,8 +30,8 @@ export const THEME_CSS = `
   --cinnabar-soft: var(--if-danger-soft);
   --amber: var(--if-warning);
   --amber-soft: var(--if-warning-soft);
-  --working: var(--if-accent);
-  --working-soft: var(--if-accent-soft);
+  --working: var(--plum);
+  --working-soft: var(--plum-soft);
   --action: var(--if-accent);
   --action-ink: var(--if-accent-ink);
   --action-soft: var(--if-accent-soft);
@@ -102,6 +102,8 @@ export const THEME_CSS = `
   --if-danger-soft: #3a2224;
   --if-info: #9dbbe0;
   --if-info-soft: #223242;
+  --plum: #d4a8c2;
+  --plum-soft: #33232c;
   --if-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
   --code-bg: #0e120e;
   --code-fg: #d9d4c4;
@@ -134,6 +136,8 @@ export const THEME_CSS = `
   --if-danger-soft: #f3d6d6;
   --if-info: #2f5d88;
   --if-info-soft: #dfe9f1;
+  --plum: #6b3a58;
+  --plum-soft: #eadbe3;
   --if-shadow: 0 1px 0 rgba(26, 34, 28, 0.04);
   --code-bg: #eae4d4;
   --code-fg: #1a221c;
@@ -273,6 +277,8 @@ export const THEME_CSS = `
   --if-danger-soft: #f3d6d6;
   --if-info: #2f5d88;
   --if-info-soft: #dfe9f1;
+  --plum: #6b3a58;
+  --plum-soft: #eadbe3;
   --if-shadow: 0 1px 0 rgba(26, 34, 28, 0.04);
   --code-bg: #eae4d4;
   --code-fg: #1a221c;
@@ -487,9 +493,9 @@ a.if-rail__button { display: grid; place-items: center; text-decoration: none; }
   letter-spacing: 0.05em;
   color: var(--ink-muted);
 }
-.recent-job__state[data-state="completed"] { color: var(--ok-text); }
-.recent-job__state[data-state="failed"], .recent-job__state[data-state="cancelled"] { color: var(--bad); }
-.recent-job__state[data-state="reviewing"], .recent-job__state[data-state="running"] { color: var(--accent); }
+.recent-job__state[data-state="completed"] { color: var(--jade); }
+.recent-job__state[data-state="failed"], .recent-job__state[data-state="cancelled"] { color: var(--cinnabar); }
+.recent-job__state[data-state="reviewing"], .recent-job__state[data-state="running"] { color: var(--working); }
 
 
 .brand-text { display: inline-flex; flex-direction: column; line-height: 1.05; }
@@ -1265,7 +1271,10 @@ h1 a.pr-external { font-size: 0.72em; }
   white-space: nowrap;
 }
 .state .mark { font-size: 0.7rem; }
-.state-completed, .state-done { color: var(--jade); background: var(--jade-soft); }
+.state-completed { color: var(--ink-soft, var(--ink)); background: var(--surface-2); }
+.state-done, .state-approved { color: var(--jade); background: var(--jade-soft); }
+.state-commented { color: var(--amber); background: var(--amber-soft); }
+.state-changes-requested { color: var(--cinnabar); background: var(--cinnabar-soft); }
 .state-failed { color: var(--cinnabar); background: var(--cinnabar-soft); }
 .state-stale, .state-cancelled { color: var(--amber); background: var(--amber-soft); }
 .state-reviewing, .state-aggregating, .state-sniffing, .state-publishing, .state-running, .state-preparing, .state-routing, .state-reconciling {
@@ -1443,10 +1452,21 @@ h1 a.pr-external { font-size: 0.72em; }
   font-size: 0.62rem;
   color: var(--ink-muted);
 }
-.stack-mini-member.st-done .stack-mini-node {
+.stack-mini-member.st-done .stack-mini-node,
+.stack-mini-member.st-approved .stack-mini-node {
   border-color: var(--jade);
   color: var(--jade);
   background: var(--jade-soft);
+}
+.stack-mini-member.st-completed .stack-mini-node {
+  border-color: var(--ink-soft);
+  color: var(--ink-soft);
+  background: var(--surface-2);
+}
+.stack-mini-member.st-commented .stack-mini-node {
+  border-color: var(--amber);
+  color: var(--amber);
+  background: var(--amber-soft);
 }
 .stack-mini-member.st-reviewing .stack-mini-node {
   border-color: var(--working);
@@ -1454,7 +1474,8 @@ h1 a.pr-external { font-size: 0.72em; }
   box-shadow: 0 0 0 2px var(--working-soft);
 }
 .stack-mini-member.st-failed { color: var(--cinnabar); }
-.stack-mini-member.st-failed .stack-mini-node {
+.stack-mini-member.st-failed .stack-mini-node,
+.stack-mini-member.st-changes-requested .stack-mini-node {
   border-color: var(--cinnabar);
   color: var(--cinnabar);
   background: var(--cinnabar-soft);
@@ -2199,6 +2220,7 @@ details summary { cursor: pointer; color: var(--ink-muted); }
   }
   .specimen.is-live::before { animation: none; opacity: 1; }
   .tick.running,
+  .gd-spinner,
   .state-preparing .mark,
   .state-reconciling .mark,
   .state-reviewing .mark,

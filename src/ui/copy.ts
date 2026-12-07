@@ -46,6 +46,111 @@ export function jobStateLabel(state: string): LabeledState {
   return JOB_STATES[state as JobState] ?? { text: state, hint: state, mark: "•" };
 }
 
+export type JobBadge = LabeledState & { stateClass: string };
+
+/** Fields the queue/detail badges need to decide a delivered review verdict. */
+export interface ReviewBadgeJob {
+  state: string;
+  job_type?: string;
+  review_event?: string | null;
+  github_review_id?: string | null;
+  /** Optional: a delivered review may be recorded as published_at instead of github_review_id. */
+  published_at?: string | null;
+}
+
+const VERDICT_BADGES: Record<"COMMENT" | "APPROVE" | "REQUEST_CHANGES", JobBadge> = {
+  COMMENT: {
+    stateClass: "commented",
+    text: "Commented",
+    hint: "Posted a COMMENT review for this SHA",
+    mark: "●",
+  },
+  APPROVE: {
+    stateClass: "approved",
+    text: "Approved",
+    hint: "Posted an APPROVE review for this SHA",
+    mark: "●",
+  },
+  REQUEST_CHANGES: {
+    stateClass: "changes-requested",
+    text: "Requested changes",
+    hint: "Posted a REQUEST_CHANGES review for this SHA",
+    mark: "●",
+  },
+};
+
+const VERDICT_RANK: Record<"COMMENT" | "APPROVE" | "REQUEST_CHANGES", number> = {
+  APPROVE: 1,
+  COMMENT: 2,
+  REQUEST_CHANGES: 3,
+};
+
+function withStateClass(state: string): JobBadge {
+  return { ...jobStateLabel(state), stateClass: state };
+}
+
+/** True when a review actually landed on the forge, not just a recorded intent. */
+export function reviewWasDelivered(job: ReviewBadgeJob): boolean {
+  return Boolean(job.github_review_id || job.published_at);
+}
+
+export function deliveredReviewEvent(job: ReviewBadgeJob): "COMMENT" | "APPROVE" | "REQUEST_CHANGES" | null {
+  if (!reviewWasDelivered(job)) return null;
+  if (job.review_event === "COMMENT" || job.review_event === "APPROVE" || job.review_event === "REQUEST_CHANGES") {
+    return job.review_event;
+  }
+  return null;
+}
+
+/**
+ * Badge for a job card, member row, or job-detail state chip.
+ * Failed/cancelled/stale keep their job-state look; a completed PR review
+ * shows the delivered verdict instead of a generic COMPLETED.
+ */
+export function jobBadge(job: ReviewBadgeJob): JobBadge {
+  if (job.state === "failed" || job.state === "cancelled" || job.state === "stale") {
+    return withStateClass(job.state);
+  }
+  if (job.state !== "completed") return withStateClass(job.state);
+  const event = deliveredReviewEvent(job);
+  if (event) return VERDICT_BADGES[event];
+  return withStateClass("completed");
+}
+
+/**
+ * Stack parent has no review_event of its own. Once the stack job is
+ * completed, derive the card badge from member jobs: failed/cancelled win,
+ * then the worst delivered verdict (REQUEST_CHANGES > COMMENTED > APPROVED).
+ */
+export function aggregateStackBadge(memberJobs: ReviewBadgeJob[], memberRunStates: string[] = []): JobBadge {
+  const runStates = memberRunStates.map((state) => state.toLowerCase());
+  if (memberJobs.some((member) => member.state === "failed") || runStates.includes("failed")) {
+    return withStateClass("failed");
+  }
+  if (
+    memberJobs.some((member) => member.state === "cancelled") ||
+    runStates.includes("cancelled") ||
+    runStates.includes("skipped")
+  ) {
+    return withStateClass("cancelled");
+  }
+  let worst: "COMMENT" | "APPROVE" | "REQUEST_CHANGES" | null = null;
+  for (const member of memberJobs) {
+    const event = deliveredReviewEvent(member);
+    if (!event) continue;
+    if (!worst || VERDICT_RANK[event] > VERDICT_RANK[worst]) worst = event;
+  }
+  if (worst) return VERDICT_BADGES[worst];
+  return withStateClass("completed");
+}
+
+export function stackCardBadge(job: ReviewBadgeJob, memberJobs: ReviewBadgeJob[], memberRunStates: string[] = []): JobBadge {
+  if (job.job_type === "stack_review" && job.state === "completed") {
+    return aggregateStackBadge(memberJobs, memberRunStates);
+  }
+  return jobBadge(job);
+}
+
 export function runStateLabel(state: string): LabeledState {
   return RUN_STATES[state as ReviewerState] ?? { text: state, hint: state, mark: "•" };
 }
@@ -244,6 +349,12 @@ export function stackMemberStateBadge(state: string): LabeledState & { stateClas
     default:
       return { stateClass: "queued", text: "Queued", hint: "Waiting for earlier stack members", mark: "○" };
   }
+}
+
+/** Strip/rail node for one stack member: live/failed states as today, done members follow the member job's verdict. */
+export function stackMemberDisplayBadge(memberState: string, memberJob?: ReviewBadgeJob): JobBadge {
+  if (memberState === "done" && memberJob) return jobBadge(memberJob);
+  return stackMemberStateBadge(memberState);
 }
 
 /** Badge for the external (fire-and-forget) dispatch channel; same visual language as run states.
