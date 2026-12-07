@@ -2366,7 +2366,7 @@ describe("review job list filters, nested stack members, and reviewer board", ()
     store.patchReviewer(store.listReviewerRuns(memberJob.id)[0]!.id, { state: "done" });
     const html = renderReviewerBoard(store.listReviewerRunBoard().rows, {});
     expect(html).toContain("state-done");
-    expect(html).toMatch(/<td class="run-state">[\s\S]*?Done/);
+    expect(html).toMatch(/<td class="run-state"><span class="state state-done"[^>]*>[\s\S]*?Done<\/span><\/td>/);
     expect(html).not.toContain("state-approved");
     expect(html).not.toContain("state-commented");
     expect(html).not.toContain("state-changes-requested");

@@ -28,7 +28,7 @@ import {
   findingStatusLabel,
   flavorForJob,
   internalEscalationBadge,
-  isDeliveredVerdict,
+  deliveredReviewEvent,
   jobBadge,
   observationsCopy,
   reviewerFlavor,
@@ -941,14 +941,15 @@ export function renderReviewerBoard(
   const items = rows
     .map((row) => {
       const run = runStateLabel(row.state);
-      const verdict = jobBadge({
+      const job = {
         state: row.job_state,
         review_event: row.review_event,
         github_review_id: row.github_review_id,
         github_review_url: row.github_review_url,
-      });
+      };
+      const verdict = jobBadge(job);
       const state: JobBadge =
-        row.state === "done" && isDeliveredVerdict(verdict) ? verdict : { ...run, stateClass: row.state };
+        row.state === "done" && deliveredReviewEvent(job) ? verdict : { ...run, stateClass: row.state };
       const owner =
         row.job_type === "stack_review"
           ? `stack job ${row.job_id}`

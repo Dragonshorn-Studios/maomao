@@ -250,11 +250,15 @@ describe("job-detail badges", () => {
       state: "completed",
       review_event: "APPROVE",
       github_review_id: "99",
+      github_review_url: "https://github.com/acme/ledger/pull/412#pullrequestreview-99",
     });
     const html = renderJob(job, [], []);
     expect(html).toMatch(/<dt>State<\/dt>\s*<dd>[\s\S]*?state-approved/);
     expect(html).toContain("Approved");
     expect(html).toContain("✓");
+    const stateCell = html.slice(html.indexOf("<dt>State</dt>"), html.indexOf("<dt>Base SHA</dt>"));
+    expect(stateCell).toContain('href="https://github.com/acme/ledger/pull/412#pullrequestreview-99"');
+    expect(stateCell).toContain('target="_blank"');
   });
 
   it("aggregates member verdicts on the stack detail chip and rail", () => {
@@ -283,12 +287,35 @@ describe("job-detail badges", () => {
         },
       ],
       memberJobs: [
-        { job: jobFixture({ id: 501, pr_number: 501, state: "completed", review_event: "APPROVE", github_review_id: "a" }), position: 1 },
-        { job: jobFixture({ id: 502, pr_number: 502, state: "completed", review_event: "COMMENT", github_review_id: "b" }), position: 2 },
+        {
+          job: jobFixture({
+            id: 501,
+            pr_number: 501,
+            state: "completed",
+            review_event: "APPROVE",
+            github_review_id: "a",
+            github_review_url: "https://github.com/acme/ledger/pull/501#pullrequestreview-a",
+          }),
+          position: 1,
+        },
+        {
+          job: jobFixture({
+            id: 502,
+            pr_number: 502,
+            state: "completed",
+            review_event: "COMMENT",
+            github_review_id: "b",
+            github_review_url: "https://github.com/acme/ledger/pull/502#pullrequestreview-b",
+          }),
+          position: 2,
+        },
       ],
     });
     expect(html).toMatch(/<dt>State<\/dt>\s*<dd>[\s\S]*?state-commented/);
     expect(html).toContain("state-approved");
     expect(html).toContain("stack-member");
+    expect(html).toContain('href="https://github.com/acme/ledger/pull/501#pullrequestreview-a"');
+    expect(html).toContain('href="https://github.com/acme/ledger/pull/502#pullrequestreview-b"');
+    expect(html).toContain('target="_blank"');
   });
 });

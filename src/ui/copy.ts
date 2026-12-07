@@ -78,10 +78,6 @@ const VERDICT_BADGES: Record<"COMMENT" | "APPROVE" | "REQUEST_CHANGES", JobBadge
   },
 };
 
-export function isDeliveredVerdict(badge: JobBadge): boolean {
-  return badge.stateClass === "commented" || badge.stateClass === "approved" || badge.stateClass === "changes-requested";
-}
-
 function verdictBadge(event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", href?: string | null): JobBadge {
   const badge = VERDICT_BADGES[event];
   if (!href) return badge;
