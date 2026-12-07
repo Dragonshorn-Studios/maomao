@@ -269,6 +269,7 @@ const BOARD_MIXED_ROWS = [
     state: "queued",
     jobState: "reviewing",
   }),
+  boardRow(runClean({ id: 955, role: "correctness", title: "Correctness" }), CARD_COMPLETED_JOB),
 ];
 
 /* -------------------------------------------------------------------------- */

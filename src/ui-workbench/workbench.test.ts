@@ -410,6 +410,7 @@ describe("rendering", () => {
     expect(html).toContain("state-approved");
     expect(html).toContain("✓");
     expect(html).toContain('href="https://github.com/acme/ledger/pull/412#pullrequestreview-952"');
+    expect(html).toContain("state-done");
     const empty = await (await app.request("/dev/ui/reviewer-board/empty/frame")).text();
     expect(empty).toContain("No reviewer runs");
   });

@@ -21,6 +21,7 @@ import {
   diffUnavailableCopy,
   emptyQueueCopy,
   huntersReturnedCopy,
+  type JobBadge,
   type UiFlavor,
   externalDispatchBadge,
   findingOverrideNote,
@@ -946,7 +947,7 @@ export function renderReviewerBoard(
         github_review_id: row.github_review_id,
         github_review_url: row.github_review_url,
       });
-      const state =
+      const state: JobBadge =
         row.state === "done" && isDeliveredVerdict(verdict) ? verdict : { ...run, stateClass: row.state };
       const owner =
         row.job_type === "stack_review"

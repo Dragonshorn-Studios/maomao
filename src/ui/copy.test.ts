@@ -133,6 +133,21 @@ describe("aggregateStackBadge", () => {
     expect(stackCardBadge({ state: "reviewing", job_type: "stack_review" }, [changes]).stateClass).toBe("reviewing");
     expect(stackCardBadge({ ...changes, job_type: "pr_review" }, []).stateClass).toBe("changes-requested");
   });
+
+  it("links the stack badge to the worst member's posted review", () => {
+    const approveUrl = "https://github.com/acme/ledger/pull/1#pullrequestreview-a";
+    const changesUrl = "https://github.com/acme/ledger/pull/2#pullrequestreview-r";
+    expect(
+      aggregateStackBadge([
+        { ...approve, github_review_url: approveUrl },
+        { ...changes, github_review_url: changesUrl },
+      ]),
+    ).toMatchObject({
+      stateClass: "changes-requested",
+      href: changesUrl,
+      hint: expect.stringContaining("open the posted review"),
+    });
+  });
 });
 
 describe("stackMemberDisplayBadge", () => {
@@ -188,8 +203,26 @@ describe("queue badges in HTML", () => {
   it("aggregates the worst member verdict onto a completed stack card", () => {
     const stack = jobFixture({ id: 500, job_type: "stack_review", state: "completed", pr_number: 500 });
     const members = [
-      { job: jobFixture({ id: 501, state: "completed", review_event: "APPROVE", github_review_id: "a" }), position: 1 },
-      { job: jobFixture({ id: 502, state: "completed", review_event: "REQUEST_CHANGES", github_review_id: "b" }), position: 2 },
+      {
+        job: jobFixture({
+          id: 501,
+          state: "completed",
+          review_event: "APPROVE",
+          github_review_id: "a",
+          github_review_url: "https://github.com/acme/ledger/pull/501#pullrequestreview-a",
+        }),
+        position: 1,
+      },
+      {
+        job: jobFixture({
+          id: 502,
+          state: "completed",
+          review_event: "REQUEST_CHANGES",
+          github_review_id: "b",
+          github_review_url: "https://github.com/acme/ledger/pull/502#pullrequestreview-b",
+        }),
+        position: 2,
+      },
     ];
     const html = renderQueueCard(
       stack,
@@ -205,6 +238,9 @@ describe("queue badges in HTML", () => {
     expect(html).toContain("state-changes-requested");
     expect(html).toContain("st-approved");
     expect(html).toContain("st-changes-requested");
+    const head = html.slice(html.indexOf('class="specimen-head"'), html.indexOf("specimen-title"));
+    expect(head).toContain('href="https://github.com/acme/ledger/pull/502#pullrequestreview-b"');
+    expect(head).not.toContain('href="https://github.com/acme/ledger/pull/501#pullrequestreview-a"');
   });
 });
 

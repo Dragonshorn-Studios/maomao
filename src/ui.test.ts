@@ -2359,6 +2359,19 @@ describe("review job list filters, nested stack members, and reviewer board", ()
     expect(html).toContain('target="_blank"');
   });
 
+  it("keeps a generic Done chip when a done run has no delivered verdict", () => {
+    const { store } = stackFixture();
+    const memberJob = store.listJobs(10).find((job) => job.job_type === "pr_review")!;
+    store.setJobState(memberJob.id, "completed");
+    store.patchReviewer(store.listReviewerRuns(memberJob.id)[0]!.id, { state: "done" });
+    const html = renderReviewerBoard(store.listReviewerRunBoard().rows, {});
+    expect(html).toContain("state-done");
+    expect(html).toMatch(/<td class="run-state">[\s\S]*?Done/);
+    expect(html).not.toContain("state-approved");
+    expect(html).not.toContain("state-commented");
+    expect(html).not.toContain("state-changes-requested");
+  });
+
   it("filters the reviewer board by run state and pages", () => {
     const { store } = stackFixture();
     // Flip one member run to running so the state filter has something to find.
