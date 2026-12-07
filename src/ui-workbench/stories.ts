@@ -388,6 +388,21 @@ const SEVERITY_CHIP_COUNTS = {
 
 /** The members of the stack the strip story frames. */
 const STACK_MEMBERS = stackMembersFixture();
+/** Member jobs for the strip so a done node previews a delivered verdict. */
+const STACK_MEMBER_JOBS = [
+  {
+    job: jobFixture({
+      id: 411,
+      pr_number: 411,
+      state: "completed",
+      review_event: "APPROVE",
+      github_review_id: "411",
+    }),
+    position: 1,
+  },
+  { job: jobFixture({ id: 412, pr_number: 412, state: "reviewing" }), position: 2 },
+  { job: jobFixture({ id: 413, pr_number: 413, state: "queued" }), position: 3 },
+];
 
 /** Every inline mark the chrome draws. */
 const BRAND_MARKS = brandMarkFixture();
@@ -859,7 +874,11 @@ export const STORIES: WorkbenchStory[] = [
       { id: "members", title: "Three members" },
       { id: "empty", title: "No members" },
     ],
-    preview: (variant) => renderStackStrip(variant.id === "empty" ? [] : STACK_MEMBERS),
+    preview: (variant) =>
+      renderStackStrip(
+        variant.id === "empty" ? [] : STACK_MEMBERS,
+        variant.id === "empty" ? undefined : STACK_MEMBER_JOBS,
+      ),
   },
   {
     id: "brand-marks",

@@ -379,8 +379,15 @@ describe("rendering", () => {
   it("shows the real job card with its state", async () => {
     const html = await (await app.request("/dev/ui/job-card/completed/frame")).text();
     expect(html).toContain("Harden session cookie flags on /api");
-    expect(html).toContain("state-completed");
+    expect(html).toContain("state-completed-neutral");
     expect(html).toContain('class="queue"');
+  });
+
+  it("shows stack-strip verdict node colors", async () => {
+    const html = await (await app.request("/dev/ui/stack-strip/members/frame")).text();
+    expect(html).toContain("st-approved");
+    expect(html).toContain("st-reviewing");
+    expect(html).toContain("st-queued");
   });
 
   it("shows the live and failed job states", async () => {
@@ -489,8 +496,8 @@ describe("design tokens", () => {
       .find((group) => group.title === "Colors")
       ?.tokens.find((token) => token.name === "chat-thought");
     expect(thought?.light).toBe("var(--plum)");
-    expect(thought?.resolvedLight).toBe("#1f6a4e");
-    expect(thought?.resolvedDark).toBe("#7dcea0");
+    expect(thought?.resolvedLight).toBe("#6b3a58");
+    expect(thought?.resolvedDark).toBe("#d4a8c2");
   });
 
   it("keeps a token that the dark set does not redeclare", () => {

@@ -4,6 +4,7 @@ import { seedDemoJobs } from "./demo/fixtures.js";
 import { JobStore } from "./jobs/store.js";
 import { THEME_CSS } from "./ui/theme.js";
 import { INFERNAL_CSS } from "./ui/infernal.js";
+import { designTokens } from "./ui-workbench/tokens.js";
 import { TYPEAHEAD_JS } from "./ui/typeahead.js";
 import { renderConfigAuditPage, renderConfigPage, renderDraftEditPage, renderHome, renderJob, renderLogin, renderProfilesPage, renderPromptConfigPage, renderReviewerBoard, renderScanConfirmPage, renderScanIssuePreviewPage, renderScanPage } from "./ui/pages.js";
 import { layout } from "./ui/layout.js";
@@ -31,7 +32,29 @@ describe("theme tokens", () => {
     expect(THEME_CSS).toContain("--cinnabar:");
     expect(THEME_CSS).toContain("--amber:");
     expect(THEME_CSS).toContain("--working:");
-    expect(THEME_CSS).toContain("--working: var(--if-accent)");
+    expect(THEME_CSS).toContain("--working: var(--plum)");
+    expect(THEME_CSS).not.toContain("--working: var(--if-accent)");
+    expect(THEME_CSS).toContain("--action: var(--if-accent)");
+    expect(THEME_CSS).toMatch(/\[data-if-brand="apothecary"\][\s\S]*--plum:\s*#d4a8c2/);
+    expect(THEME_CSS).toMatch(/\[data-if-brand="apothecary"\]\[data-if-theme="light"\][\s\S]*--plum:\s*#6b3a58/);
+    const colors = designTokens().groups.find((group) => group.title === "Colors")?.tokens ?? [];
+    const byName = Object.fromEntries(colors.map((token) => [token.name, token]));
+    expect(byName.plum?.resolvedDark).toBe("#d4a8c2");
+    expect(byName.plum?.resolvedLight).toBe("#6b3a58");
+    expect(byName.working?.resolvedDark).toBe("#d4a8c2");
+    expect(byName.working?.resolvedLight).toBe("#6b3a58");
+    expect(byName["working-soft"]?.resolvedDark).toBe("#33232c");
+    expect(byName["working-soft"]?.resolvedLight).toBe("#eadbe3");
+    expect(byName.working?.resolvedDark).not.toBe(byName.jade?.resolvedDark);
+    expect(byName.working?.resolvedLight).not.toBe(byName.jade?.resolvedLight);
+    expect(THEME_CSS).toContain(".state-commented");
+    expect(THEME_CSS).toContain(".state-approved");
+    expect(THEME_CSS).toContain(".state-changes-requested");
+    expect(THEME_CSS).toContain(".state-completed-neutral");
+    expect(THEME_CSS).toMatch(/\.state-completed, \.state-done, \.state-approved \{ color: var\(--jade\)/);
+    expect(THEME_CSS).toContain(".stack-mini-member.st-commented");
+    expect(THEME_CSS).toContain(".stack-mini-member.st-changes-requested");
+    expect(THEME_CSS).toContain(".stack-mini-member.st-completed-neutral");
     expect(THEME_CSS).not.toContain("#6ecad6");
     expect(THEME_CSS).toContain(".finding.is-unconfirmed");
     expect(THEME_CSS).toContain("details.finding");
@@ -95,6 +118,56 @@ describe("theme tokens", () => {
     expect(THEME_CSS).toContain(".prompt-composed");
     expect(THEME_CSS).not.toContain("fonts.googleapis.com");
     expect(THEME_CSS).not.toContain("cdn.");
+  });
+
+  it("fails when a state or spinner color references an undefined custom property", () => {
+    const defined = new Set<string>();
+    const declaration = /--([a-zA-Z0-9_-]+)\s*:/g;
+    for (const sheet of [THEME_CSS, INFERNAL_CSS]) {
+      let match: RegExpExecArray | null;
+      while ((match = declaration.exec(sheet))) defined.add(match[1]);
+    }
+
+    const interesting = (selector: string) =>
+      /(^|[\s,{])(\.state\b|\.state-[\w-]+|\.tick\.running|\.gd-spinner|\.recent-job__state|\.stack-mini-member\.st-[\w-]+)/.test(
+        selector,
+      );
+
+    const used = new Set<string>();
+    const stripped = THEME_CSS.replace(/\/\*[\s\S]*?\*\//g, "");
+    let index = 0;
+    while (index < stripped.length) {
+      const open = stripped.indexOf("{", index);
+      if (open < 0) break;
+      let depth = 0;
+      let close = -1;
+      for (let cursor = open; cursor < stripped.length; cursor += 1) {
+        if (stripped[cursor] === "{") depth += 1;
+        else if (stripped[cursor] === "}") {
+          depth -= 1;
+          if (depth === 0) {
+            close = cursor;
+            break;
+          }
+        }
+      }
+      if (close < 0) break;
+      const selector = stripped.slice(index, open).trim();
+      const body = stripped.slice(open + 1, close);
+      if (interesting(selector) || (selector.startsWith("@") && interesting(body))) {
+        const usage = /var\(\s*--([a-zA-Z0-9_-]+)/g;
+        let match: RegExpExecArray | null;
+        while ((match = usage.exec(body))) used.add(match[1]);
+      }
+      index = close + 1;
+    }
+
+    const missing = [...used].filter((name) => !defined.has(name)).sort();
+    expect(missing).toEqual([]);
+    expect(used.has("working")).toBe(true);
+    expect(used.has("ok-text")).toBe(false);
+    expect(used.has("accent")).toBe(false);
+    expect(used.has("bad")).toBe(false);
   });
 });
 

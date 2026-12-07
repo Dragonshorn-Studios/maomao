@@ -27,7 +27,7 @@ import {
   findingStatusLabel,
   flavorForJob,
   internalEscalationBadge,
-  jobStateLabel,
+  jobBadge,
   observationsCopy,
   reviewerFlavor,
   roleFlavorHint,
@@ -35,7 +35,8 @@ import {
   runStateLabel,
   severityLabel,
   settledFindingsCopy,
-  stackMemberStateBadge,
+  stackCardBadge,
+  stackMemberDisplayBadge,
   staleBanner,
   unconfirmedFindingsBanner,
   usageIncompleteCopy,
@@ -392,6 +393,8 @@ export type JobPageOptions = PageOptions & {
     member_job_id: number | null;
     state: string;
   }>;
+  /** Member job rows for a stack_review — used to color the rail by delivered verdict. */
+  memberJobs?: { job: JobRow; position: number }[];
 };
 
 
@@ -499,12 +502,17 @@ function renderMergeLifecycle(lifecycle: MergeLifecycle, job: JobRow, capabiliti
 /** Ordered member rail with pinned SHAs, per-member state badges, and links
  * to each member's review job. The numbered node column reads bottom-up,
  * matching the order the stack runner reviews members in. */
-function renderStackMembers(members: NonNullable<JobPageOptions["stackMembers"]>): string {
+function renderStackMembers(
+  members: NonNullable<JobPageOptions["stackMembers"]>,
+  memberJobs?: { job: JobRow; position: number }[],
+): string {
+  const jobsById = new Map((memberJobs ?? []).map((entry) => [entry.job.id, entry.job]));
   const doneCount = members.filter((member) => member.state === "done").length;
   const multi = members.length > 1;
   const rows = members
     .map((member, index) => {
-      const badge = stackMemberStateBadge(member.state);
+      const memberJob = member.member_job_id != null ? jobsById.get(member.member_job_id) : undefined;
+      const badge = stackMemberDisplayBadge(member.state, memberJob);
       const edge =
         multi && index === 0
           ? `<span class="stack-edge">base</span>`
@@ -562,7 +570,11 @@ export function renderJob(
   options: JobPageOptions = {},
 ): string {
   const metrics = jobMetricsFromRuns(job, runs);
-  const state = jobStateLabel(job.state);
+  const state = stackCardBadge(
+    job,
+    (options.memberJobs ?? []).map((entry) => entry.job),
+    (options.stackMembers ?? []).map((member) => member.state),
+  );
   const flavor = flavorForJob(job.state, job.pr_number, options.uiFlavor);
   const elapsed = formatDuration(elapsedMs(job.started_at, job.finished_at) ?? elapsedMs(job.created_at));
   const stale = job.state === "stale";
@@ -609,7 +621,7 @@ export function renderJob(
       </div>
       <div>
         <dt>State</dt>
-        <dd>${renderState(job.state, state.text, state.hint, state.mark)}</dd>
+        <dd>${renderState(state.stateClass, state.text, state.hint, state.mark)}</dd>
       </div>
       <div>
         <dt>Base SHA</dt>
@@ -665,7 +677,7 @@ export function renderJob(
     ${job.job_type === "pr_review" && options.mergeLifecycle ? renderMergeLifecycle(options.mergeLifecycle, job, options.mergeCapabilities) : ""}
     ${hidesReviewDetails ? "" : renderRouting(job)}
     ${hidesReviewDetails ? "" : renderEscalation(job, options.mentionName)}
-    ${options.stackMembers?.length ? renderStackMembers(options.stackMembers) : ""}
+    ${options.stackMembers?.length ? renderStackMembers(options.stackMembers, options.memberJobs) : ""}
     ${job.failure_reason ? `<p class="error" role="alert"><strong>Failure:</strong> ${escapeHtml(job.failure_reason)}</p>` : ""}
     ${hidesReviewDetails ? "" : `<div class="section-head">
       <h2>Reviewers</h2>
@@ -799,11 +811,16 @@ export type StackMemberSummary = { position: number; prNumber: number; memberJob
 /** Miniature of the job-page member rail for the queue card: numbered nodes
  * chained left to right, tinted by member state, linking to each member job.
  * Exported so the dev-only UI workbench can frame the real component. */
-export function renderStackStrip(members: StackMemberSummary[]): string {
+export function renderStackStrip(
+  members: StackMemberSummary[],
+  memberJobs?: { job: JobRow; position: number }[],
+): string {
+  const jobsById = new Map((memberJobs ?? []).map((entry) => [entry.job.id, entry.job]));
   const done = members.filter((member) => member.state === "done").length;
   const items = members
     .map((member) => {
-      const badge = stackMemberStateBadge(member.state);
+      const memberJob = member.memberJobId != null ? jobsById.get(member.memberJobId) : undefined;
+      const badge = stackMemberDisplayBadge(member.state, memberJob);
       const pr =
         member.memberJobId != null
           ? `<a href="/jobs/${member.memberJobId}" title="${escapeHtml(badge.text)} — member job ${member.memberJobId}">#${member.prNumber}</a>`
@@ -829,7 +846,11 @@ export function renderQueueCard(
   stackMembers?: StackMemberSummary[],
   memberJobs?: { job: JobRow; position: number }[],
 ): string {
-  const state = jobStateLabel(job.state);
+  const state = stackCardBadge(
+    job,
+    (memberJobs ?? []).map((entry) => entry.job),
+    (stackMembers ?? []).map((member) => member.state),
+  );
   const elapsed = formatDuration(elapsedMs(job.started_at, job.finished_at) ?? elapsedMs(job.created_at));
   const isLive = LIVE_JOB_STATES.includes(job.state);
   const isStack = job.job_type === "stack_review";
@@ -849,11 +870,11 @@ export function renderQueueCard(
     <article class="specimen${isLive ? " is-live" : ""}${isStack ? " specimen-stack" : ""}">
       <div class="specimen-head">
         <span class="specimen-id">${isStack ? "Stack" : isMergeGroup ? "Merge group" : "Specimen"} · job ${job.id}</span>
-        ${renderState(job.state, state.text, state.hint, state.mark)}
+        ${renderState(state.stateClass, state.text, state.hint, state.mark)}
       </div>
       <p class="specimen-title">${stackChip}<a href="/jobs/${job.id}">${isMergeGroup ? escapeHtml(job.repo_full_name) : forgeBadgeTitleHtml(job, job.repo_full_name, job.pr_number)} · ${escapeHtml(job.pr_title || "(no title)")}</a>${prExternalLinkHtml(job)}</p>
       ${flavor ? `<p class="muted">${escapeHtml(flavor)}</p>` : ""}
-      ${isStack && stackMembers?.length ? renderStackStrip(stackMembers) : ""}
+      ${isStack && stackMembers?.length ? renderStackStrip(stackMembers, memberJobs) : ""}
       <div class="meta-row">
         <span class="pair">SHA <strong><code class="sha">${escapeHtml(shortSha(job.head_sha, 10))}</code></strong></span>
         <span class="pair">Elapsed <strong class="metric">${escapeHtml(elapsed)}</strong></span>
@@ -881,14 +902,14 @@ export function renderQueueCard(
  * workbench can frame the real component.
  */
 export function renderMemberCard(job: JobRow, position: number): string {
-  const state = jobStateLabel(job.state);
+  const state = jobBadge(job);
   const elapsed = formatDuration(elapsedMs(job.started_at, job.finished_at) ?? elapsedMs(job.created_at));
   const isLive = LIVE_JOB_STATES.includes(job.state);
   return `<li class="member-card${isLive ? " is-live" : ""}">
     <div class="member-row">
       <span class="member-pos">Member ${position} · job ${job.id}</span>
       <a class="member-title" href="/jobs/${job.id}">${forgeBadgeTitleHtml(job, job.repo_full_name, job.pr_number)} · ${escapeHtml(job.pr_title || "(no title)")}</a>${prExternalLinkHtml(job)}
-      ${renderState(job.state, state.text, state.hint, state.mark)}
+      ${renderState(state.stateClass, state.text, state.hint, state.mark)}
     </div>
     <div class="meta-row member-meta">
       <span class="pair">SHA <strong><code class="sha">${escapeHtml(shortSha(job.head_sha, 10))}</code></strong></span>
