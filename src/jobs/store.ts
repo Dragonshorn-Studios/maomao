@@ -1924,6 +1924,9 @@ export class JobStore {
         pr_title: string;
         head_sha: string;
         review_mode: JobRow["review_mode"];
+        review_event: string | null;
+        github_review_id: string | null;
+        github_review_url: string | null;
         stack_job_id: number | null;
       }
     >;
@@ -1940,6 +1943,7 @@ export class JobStore {
       .prepare(
         `SELECT r.*, j.state AS job_state, j.job_type, j.provider AS forge_provider, j.provider_instance,
                 j.repo_full_name, j.pr_number, j.pr_title, j.head_sha, j.review_mode,
+                j.review_event, j.github_review_id, j.github_review_url,
                 (SELECT m.job_id FROM stack_run_members m WHERE m.member_job_id = j.id
                  ORDER BY m.id DESC LIMIT 1) AS stack_job_id
          FROM reviewer_runs r
@@ -1959,6 +1963,9 @@ export class JobStore {
         pr_title: string;
         head_sha: string;
         review_mode: JobRow["review_mode"];
+        review_event: string | null;
+        github_review_id: string | null;
+        github_review_url: string | null;
         stack_job_id: number | null;
       }
     >;

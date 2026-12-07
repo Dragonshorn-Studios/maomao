@@ -46,7 +46,7 @@ export function jobStateLabel(state: string): LabeledState {
   return JOB_STATES[state as JobState] ?? { text: state, hint: state, mark: "•" };
 }
 
-export type JobBadge = LabeledState & { stateClass: string };
+export type JobBadge = LabeledState & { stateClass: string; href?: string };
 
 /** Fields the queue/detail badges need to decide a delivered review verdict. */
 export interface ReviewBadgeJob {
@@ -68,15 +68,21 @@ const VERDICT_BADGES: Record<"COMMENT" | "APPROVE" | "REQUEST_CHANGES", JobBadge
     stateClass: "approved",
     text: "Approved",
     hint: "Posted an APPROVE review for this SHA",
-    mark: "●",
+    mark: "✓",
   },
   REQUEST_CHANGES: {
     stateClass: "changes-requested",
     text: "Requested changes",
     hint: "Posted a REQUEST_CHANGES review for this SHA",
-    mark: "●",
+    mark: "✕",
   },
 };
+
+function verdictBadge(event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", href?: string | null): JobBadge {
+  const badge = VERDICT_BADGES[event];
+  if (!href) return badge;
+  return { ...badge, href, hint: `${badge.hint} — open the posted review` };
+}
 
 const VERDICT_RANK: Record<"COMMENT" | "APPROVE" | "REQUEST_CHANGES", number> = {
   APPROVE: 1,
@@ -117,7 +123,7 @@ export function jobBadge(job: ReviewBadgeJob): JobBadge {
   }
   if (job.state !== "completed") return withStateClass(job.state);
   const event = deliveredReviewEvent(job);
-  if (event) return VERDICT_BADGES[event];
+  if (event) return verdictBadge(event, job.github_review_url);
   return completedNeutral();
 }
 
@@ -140,7 +146,10 @@ export function aggregateStackBadge(memberJobs: ReviewBadgeJob[], memberRunState
     if (!event) continue;
     if (!worst || VERDICT_RANK[event] > VERDICT_RANK[worst]) worst = event;
   }
-  if (worst) return VERDICT_BADGES[worst];
+  if (worst) {
+    const source = memberJobs.find((member) => deliveredReviewEvent(member) === worst && member.github_review_url);
+    return verdictBadge(worst, source?.github_review_url);
+  }
   return completedNeutral();
 }
 

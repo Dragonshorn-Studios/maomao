@@ -251,7 +251,15 @@ const BOARD_MIXED_ROWS = [
     state: "running",
     jobState: "reviewing",
   }),
-  boardRow(runClean({ id: 952, role: "security", title: "Security" }), CARD_COMPLETED_JOB),
+  boardRow(
+    runClean({ id: 952, role: "security", title: "Security" }),
+    jobFixture({
+      state: "completed",
+      review_event: "APPROVE",
+      github_review_id: "952",
+      github_review_url: "https://github.com/acme/ledger/pull/412#pullrequestreview-952",
+    }),
+  ),
   boardRow(
     runFixture({ id: 953, role: "performance", title: "Performance", state: "failed", exit_code: 1 }),
     CARD_FAILED_JOB,
@@ -261,6 +269,7 @@ const BOARD_MIXED_ROWS = [
     state: "queued",
     jobState: "reviewing",
   }),
+  boardRow(runClean({ id: 955, role: "correctness", title: "Correctness" }), CARD_COMPLETED_JOB),
 ];
 
 /* -------------------------------------------------------------------------- */

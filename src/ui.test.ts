@@ -2342,6 +2342,55 @@ describe("review job list filters, nested stack members, and reviewer board", ()
     expect(members).toHaveLength(2);
   });
 
+  it("links a delivered job verdict on the reviewer board to the posted review", () => {
+    const { store } = stackFixture();
+    const memberJob = store.listJobs(10).find((job) => job.job_type === "pr_review")!;
+    store.setJobState(memberJob.id, "completed");
+    store.patchJob(memberJob.id, {
+      review_event: "APPROVE",
+      github_review_id: "11",
+      github_review_url: "https://github.com/acme/widgets/pull/41#pullrequestreview-11",
+    });
+    store.patchReviewer(store.listReviewerRuns(memberJob.id)[0]!.id, { state: "done" });
+    const html = renderReviewerBoard(store.listReviewerRunBoard().rows, {});
+    expect(html).toContain("state-approved");
+    expect(html).toContain("✓");
+    expect(html).toContain('href="https://github.com/acme/widgets/pull/41#pullrequestreview-11"');
+    expect(html).toContain('target="_blank"');
+  });
+
+  it("keeps a generic Done chip when a done run has no delivered verdict", () => {
+    const { store } = stackFixture();
+    const memberJob = store.listJobs(10).find((job) => job.job_type === "pr_review")!;
+    store.setJobState(memberJob.id, "completed");
+    store.patchReviewer(store.listReviewerRuns(memberJob.id)[0]!.id, { state: "done" });
+    const html = renderReviewerBoard(store.listReviewerRunBoard().rows, {});
+    expect(html).toContain("state-done");
+    expect(html).toMatch(/<td class="run-state"><span class="state state-done"[^>]*>[\s\S]*?Done<\/span><\/td>/);
+    expect(html).not.toContain("state-approved");
+    expect(html).not.toContain("state-commented");
+    expect(html).not.toContain("state-changes-requested");
+  });
+
+  it("keeps Done when a posted review's job is later cancelled or stale", () => {
+    const posted = {
+      review_event: "COMMENT",
+      github_review_id: "11",
+      github_review_url: "https://github.com/acme/widgets/pull/41#pullrequestreview-11",
+    };
+    for (const later of ["cancelled", "stale"] as const) {
+      const { store } = stackFixture();
+      const memberJob = store.listJobs(10).find((job) => job.job_type === "pr_review")!;
+      store.patchReviewer(store.listReviewerRuns(memberJob.id)[0]!.id, { state: "done" });
+      store.patchJob(memberJob.id, posted);
+      store.setJobState(memberJob.id, later);
+      const html = renderReviewerBoard(store.listReviewerRunBoard().rows, {});
+      expect(html).toMatch(/<td class="run-state"><span class="state state-done"[^>]*>[\s\S]*?Done<\/span><\/td>/);
+      expect(html).not.toContain("state-commented");
+      expect(html).not.toContain(`state-${later}`);
+    }
+  });
+
   it("filters the reviewer board by run state and pages", () => {
     const { store } = stackFixture();
     // Flip one member run to running so the state filter has something to find.

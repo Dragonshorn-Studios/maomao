@@ -1271,6 +1271,8 @@ h1 a.pr-external { font-size: 0.72em; }
   white-space: nowrap;
 }
 .state .mark { font-size: 0.7rem; }
+a.state { text-decoration: none; }
+a.state:hover { text-decoration: underline; text-underline-offset: 0.15em; }
 .state-completed, .state-done, .state-approved { color: var(--jade); background: var(--jade-soft); }
 .state-completed-neutral { color: var(--ink-soft, var(--ink)); background: var(--surface-2); }
 .state-commented { color: var(--amber); background: var(--amber-soft); }

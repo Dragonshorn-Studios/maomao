@@ -21,12 +21,14 @@ import {
   diffUnavailableCopy,
   emptyQueueCopy,
   huntersReturnedCopy,
+  type JobBadge,
   type UiFlavor,
   externalDispatchBadge,
   findingOverrideNote,
   findingStatusLabel,
   flavorForJob,
   internalEscalationBadge,
+  deliveredReviewEvent,
   jobBadge,
   observationsCopy,
   reviewerFlavor,
@@ -528,7 +530,7 @@ function renderStackMembers(
         <div class="stack-member-body">
           <div class="stack-member-head">
             <span class="stack-member-pr">#${member.pr_number}${edge}</span>
-            ${renderState(badge.stateClass, badge.text, badge.hint, badge.mark)}
+            ${renderState(badge.stateClass, badge.text, badge.hint, badge.mark, badge.href)}
           </div>
           <div class="stack-member-meta">
             <code>${escapeHtml(member.base_ref || "—")}</code> → <code>${escapeHtml(member.head_ref || "—")}</code>
@@ -621,7 +623,7 @@ export function renderJob(
       </div>
       <div>
         <dt>State</dt>
-        <dd>${renderState(state.stateClass, state.text, state.hint, state.mark)}</dd>
+        <dd>${renderState(state.stateClass, state.text, state.hint, state.mark, state.href)}</dd>
       </div>
       <div>
         <dt>Base SHA</dt>
@@ -870,7 +872,7 @@ export function renderQueueCard(
     <article class="specimen${isLive ? " is-live" : ""}${isStack ? " specimen-stack" : ""}">
       <div class="specimen-head">
         <span class="specimen-id">${isStack ? "Stack" : isMergeGroup ? "Merge group" : "Specimen"} · job ${job.id}</span>
-        ${renderState(state.stateClass, state.text, state.hint, state.mark)}
+        ${renderState(state.stateClass, state.text, state.hint, state.mark, state.href)}
       </div>
       <p class="specimen-title">${stackChip}<a href="/jobs/${job.id}">${isMergeGroup ? escapeHtml(job.repo_full_name) : forgeBadgeTitleHtml(job, job.repo_full_name, job.pr_number)} · ${escapeHtml(job.pr_title || "(no title)")}</a>${prExternalLinkHtml(job)}</p>
       ${flavor ? `<p class="muted">${escapeHtml(flavor)}</p>` : ""}
@@ -909,7 +911,7 @@ export function renderMemberCard(job: JobRow, position: number): string {
     <div class="member-row">
       <span class="member-pos">Member ${position} · job ${job.id}</span>
       <a class="member-title" href="/jobs/${job.id}">${forgeBadgeTitleHtml(job, job.repo_full_name, job.pr_number)} · ${escapeHtml(job.pr_title || "(no title)")}</a>${prExternalLinkHtml(job)}
-      ${renderState(state.stateClass, state.text, state.hint, state.mark)}
+      ${renderState(state.stateClass, state.text, state.hint, state.mark, state.href)}
     </div>
     <div class="meta-row member-meta">
       <span class="pair">SHA <strong><code class="sha">${escapeHtml(shortSha(job.head_sha, 10))}</code></strong></span>
@@ -938,7 +940,18 @@ export function renderReviewerBoard(
   const pagination = options.runPagination;
   const items = rows
     .map((row) => {
-      const state = runStateLabel(row.state);
+      const run = runStateLabel(row.state);
+      const job = {
+        state: row.job_state,
+        review_event: row.review_event,
+        github_review_id: row.github_review_id,
+        github_review_url: row.github_review_url,
+      };
+      const verdict = jobBadge(job);
+      const state: JobBadge =
+        row.state === "done" && job.state === "completed" && deliveredReviewEvent(job)
+          ? verdict
+          : { ...run, stateClass: row.state };
       const owner =
         row.job_type === "stack_review"
           ? `stack job ${row.job_id}`
@@ -952,7 +965,7 @@ export function renderReviewerBoard(
         <td class="muted">${escapeHtml(row.job_type === "stack_review" ? "stack" : row.review_mode === "verify" ? "verify-first" : row.review_mode === "carried" ? "carry-forward" : "full")}</td>
         <td><code class="sha">${escapeHtml(shortSha(row.head_sha, 10))}</code></td>
         <td class="run-elapsed muted">${escapeHtml(formatDuration(elapsedMs(row.started_at, row.finished_at)))}</td>
-        <td class="run-state">${renderState(row.state, state.text, state.hint, state.mark)}</td>
+        <td class="run-state">${renderState(state.stateClass, state.text, state.hint, state.mark, state.href)}</td>
       </tr>`;
     })
     .join("");
@@ -1188,8 +1201,14 @@ export function renderSeverityChips(counts: SeverityCounts, unconfirmed = false)
   return `<div class="meta-row${unconfirmed ? " is-unconfirmed" : ""}" aria-label="${unconfirmed ? "Unconfirmed findings by severity" : "Findings by severity"}">${mark}${chips}</div>`;
 }
 
-function renderState(stateClass: string, text: string, hint: string, mark: string): string {
-  return `<span class="state state-${escapeHtml(stateClass)}" title="${escapeHtml(hint)}"><span class="mark" aria-hidden="true">${escapeHtml(mark)}</span> ${escapeHtml(text)}</span>`;
+function renderState(stateClass: string, text: string, hint: string, mark: string, href?: string): string {
+  const inner = `<span class="mark" aria-hidden="true">${escapeHtml(mark)}</span> ${escapeHtml(text)}`;
+  const cls = `state state-${escapeHtml(stateClass)}`;
+  const title = escapeHtml(hint);
+  if (href) {
+    return `<a class="${cls}" href="${escapeHtml(href)}" title="${title}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+  }
+  return `<span class="${cls}" title="${title}">${inner}</span>`;
 }
 
 function aggregatorUsageCopy(job: JobRow): string {
